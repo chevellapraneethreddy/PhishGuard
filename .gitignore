@@ -1,0 +1,29 @@
+# Python
+__pycache__/
+*.py[cod]
+*$py.class
+*.egg-info/
+.pytest_cache/
+.coverage
+htmlcov/
+
+# Environments
+.venv/
+venv/
+env/
+.env
+
+# Local databases
+*.db
+*.sqlite
+*.sqlite3
+
+# Large raw downloaded datasets (keep metadata & scripts tracked)
+datasets/raw/*.txt
+datasets/raw/*.csv
+datasets/raw/*.zip
+datasets/processed/*.csv
+
+# IDE
+.vscode/
+.idea/

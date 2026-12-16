@@ -1,0 +1,69 @@
+{
+  "collection_date_utc": "2026-12-16T08:57:09.729190+00:00",
+  "random_seed": 42,
+  "sources": {
+    "openphish": {
+      "url": "https://openphish.com/feed.txt",
+      "raw_lines": 300,
+      "valid_unique": 300,
+      "description": "OpenPhish community feed of active phishing URLs"
+    },
+    "phishing_database": {
+      "url": "https://raw.githubusercontent.com/Phishing-Database/Phishing.Database/master/phishing-links-ACTIVE.txt",
+      "raw_lines": 789054,
+      "valid_unique": 788020,
+      "description": "Phishing.Database active phishing URL archive"
+    },
+    "tranco_top_1m": {
+      "url": "https://tranco-list.eu/top-1m.csv.zip",
+      "pool_inspected": 100000,
+      "sampled": 2259,
+      "description": "Tranco Top-1M research-oriented benign domain ranking"
+    },
+    "wikipedia_extlinks": {
+      "url": "https://en.wikipedia.org/w/api.php",
+      "raw_lines": 7991,
+      "sampled": 5150,
+      "description": "Real-world external reference URLs from random English Wikipedia articles"
+    },
+    "dev_and_academic_apis": {
+      "url": "https://hacker-news.firebaseio.com/v0/topstories.json, https://api.stackexchange.com/2.3/questions, https://export.arxiv.org/api/query",
+      "raw_lines": 833,
+      "sampled": 650,
+      "description": "Developer, Q&A, business, and academic URLs from Hacker News, StackExchange, and arXiv"
+    },
+    "public_sitemaps": {
+      "url": "https://fastapi.tiangolo.com/sitemap.xml, https://kubernetes.io/en/sitemap.xml, https://pytorch.org/sitemap.xml, https://docs.docker.com/sitemap.xml, https://www.postgresql.org/sitemap.xml, https://www.cloudflare.com/sitemap.xml, https://www.shopify.com/sitemap.xml, https://www.elastic.co/sitemap.xml, https://www.mongodb.com/sitemap.xml, https://www.redhat.com/sitemap.xml",
+      "raw_lines": 2181,
+      "sampled": 1941,
+      "description": "Official XML sitemaps from public documentation, developer, and business websites"
+    }
+  },
+  "phishing_raw_total": 789354,
+  "phishing_malformed_or_invalid": 955,
+  "phishing_duplicates_removed": 79,
+  "phishing_valid_unique": 788320,
+  "phishing_sampled": 10000,
+  "benign_raw_pool": 111005,
+  "benign_malformed_or_invalid": 0,
+  "benign_duplicates_removed": 79,
+  "benign_overlap_removed": 1727,
+  "benign_sampled": 10000,
+  "benign_with_deep_paths": 7554,
+  "benign_with_query_params": 825,
+  "train_rows": 16000,
+  "test_rows": 4000,
+  "train_phishing": 8000,
+  "train_benign": 8000,
+  "test_phishing": 2000,
+  "test_benign": 2000,
+  "unique_train_groups": 7934,
+  "unique_test_groups": 1983,
+  "group_overlap_count": 0,
+  "limitations": [
+    "Benign URLs combine Tranco Top-1M root domains with deep-path and query-parameter URLs from Wikipedia external links, Hacker News, StackExchange, arXiv, and public documentation/business XML sitemaps; however, authenticated SaaS URLs and dynamic single-page-app tokens remain underrepresented.",
+    "Tranco domains are normalized as bare 'https://<domain>/' without 'www.', whereas real websites and phishing feeds frequently include a single subdomain ('www.' or abused hosts). Short single-subdomain URLs without deep paths can therefore inherit elevated statistical risk unless full-homepage variants are also crawled.",
+    "Public phishing feeds (OpenPhish and Phishing.Database) contain very few raw IP-literal hostnames in the sampled slice, so IP-literal URL detection relies on an explicit heuristic policy floor in addition to the trained ML model.",
+    "Abused shared platforms (e.g., cloud storage, shorteners, free hosting) present in the full phishing corpus are excluded from the benign pool by registrable domain, meaning lexical-only Day 1 features cannot separate benign vs. malicious pages on the same shared host."
+  ]
+}

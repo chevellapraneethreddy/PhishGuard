@@ -1,0 +1,134 @@
+{
+  "model_version": "gb-baseline-v1.1.0",
+  "algorithm": "GradientBoostingClassifier",
+  "trained_at_utc": "2026-12-16T09:02:22.499518+00:00",
+  "random_seed": 42,
+  "feature_names": [
+    "url_length",
+    "hostname_length",
+    "dot_count",
+    "hyphen_count",
+    "digit_count",
+    "is_https",
+    "has_ip_hostname",
+    "has_punycode",
+    "suspicious_keyword_count",
+    "url_entropy",
+    "has_suspicious_tld",
+    "subdomain_count"
+  ],
+  "hyperparameters": {
+    "n_estimators": 100,
+    "learning_rate": 0.1,
+    "max_depth": 3
+  },
+  "thresholds": {
+    "phishing": 0.7,
+    "suspicious": 0.4
+  },
+  "feature_importances": {
+    "url_length": 0.117926,
+    "hostname_length": 0.432781,
+    "dot_count": 0.009663,
+    "hyphen_count": 0.061295,
+    "digit_count": 0.067359,
+    "is_https": 0.019096,
+    "has_ip_hostname": 0.0041,
+    "has_punycode": 0.0,
+    "suspicious_keyword_count": 0.129157,
+    "url_entropy": 0.034981,
+    "has_suspicious_tld": 0.064294,
+    "subdomain_count": 0.059347
+  },
+  "benign_training_stats": {
+    "url_length": {
+      "mean": 56.3689,
+      "median": 53.0,
+      "p95": 114.0
+    },
+    "hostname_length": {
+      "mean": 15.3146,
+      "median": 15.0,
+      "p95": 24.0
+    },
+    "dot_count": {
+      "mean": 1.9555,
+      "median": 2.0,
+      "p95": 4.0
+    },
+    "hyphen_count": {
+      "mean": 1.7111,
+      "median": 0.0,
+      "p95": 9.0
+    },
+    "digit_count": {
+      "mean": 4.6804,
+      "median": 2.0,
+      "p95": 17.0
+    },
+    "is_https": {
+      "mean": 0.8324,
+      "median": 1.0,
+      "p95": 1.0
+    },
+    "has_ip_hostname": {
+      "mean": 0.0003,
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "has_punycode": {
+      "mean": 0.0004,
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "suspicious_keyword_count": {
+      "mean": 0.0267,
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "url_entropy": {
+      "mean": 4.1895,
+      "median": 4.2305,
+      "p95": 4.761
+    },
+    "has_suspicious_tld": {
+      "mean": 0.0053,
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "subdomain_count": {
+      "mean": 0.61,
+      "median": 1.0,
+      "p95": 1.0
+    }
+  },
+  "evaluation_metrics": {
+    "accuracy": 0.8357,
+    "precision": 0.84,
+    "recall": 0.8295,
+    "f1_score": 0.8347,
+    "roc_auc": 0.9244,
+    "confusion_matrix": {
+      "labels": [
+        "benign (0)",
+        "phishing (1)"
+      ],
+      "matrix": [
+        [
+          1684,
+          316
+        ],
+        [
+          341,
+          1659
+        ]
+      ],
+      "tn": 1684,
+      "fp": 316,
+      "fn": 341,
+      "tp": 1659
+    },
+    "test_samples": 4000,
+    "train_samples": 16000
+  }
+}
