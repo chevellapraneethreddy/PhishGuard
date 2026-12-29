@@ -1,4 +1,4 @@
-"""Model loading, inference, independent IP-host safeguards, and explainability."""
+"""Model loading, inference, local contribution attribution, and IP safeguards."""
 
 from __future__ import annotations
 
@@ -12,7 +12,12 @@ import joblib
 import pandas as pd
 
 from backend.app.ml.explainer import generate_reasons
-from backend.app.ml.features import FEATURE_NAMES, extract_features
+from backend.app.ml.features import (
+    FEATURE_NAMES,
+    FeatureExtractionResult,
+    extract_features_from_normalized,
+)
+from backend.app.ml.url_validator import NormalizedURL, validate_and_normalize_url
 
 logger = logging.getLogger(__name__)
 
@@ -34,6 +39,7 @@ class PredictionResult:
     model_version: str
     reasons: list[str]
     features: dict[str, float]
+    decision_source: str = "ml_model"
 
 
 class PhishingPredictor:
@@ -85,9 +91,42 @@ class PhishingPredictor:
             return "suspicious"
         return "legitimate"
 
-    def predict(self, raw_url: str) -> PredictionResult:
-        """Validate URL, extract features, score with ML model + IP policy, and explain."""
-        extraction = extract_features(raw_url)
+    def _compute_local_contributions(
+        self,
+        extraction: FeatureExtractionResult,
+        ml_risk_score: float,
+    ) -> dict[str, float]:
+        """Measure each feature's local probability impact relative to its benign median."""
+        base_values = [extraction.features[name] for name in self.feature_names]
+        perturbed_rows: list[list[float]] = []
+        perturbed_names: list[str] = []
+
+        for idx, name in enumerate(self.feature_names):
+            median_val = float(self.benign_stats.get(name, {}).get("median", base_values[idx]))
+            if abs(base_values[idx] - median_val) < 1e-9:
+                continue
+            modified = list(base_values)
+            modified[idx] = median_val
+            perturbed_rows.append(modified)
+            perturbed_names.append(name)
+
+        if not perturbed_rows:
+            return {}
+
+        df_perturbed = pd.DataFrame(perturbed_rows, columns=list(self.feature_names))
+        probs = self.model.predict_proba(df_perturbed)[:, 1]
+        return {
+            name: round(float(ml_risk_score - prob), 4)
+            for name, prob in zip(perturbed_names, probs, strict=True)
+        }
+
+    def predict_normalized(
+        self,
+        norm: NormalizedURL,
+        raw_url: str | None = None,
+    ) -> PredictionResult:
+        """Extract features, score with ML model + IP policy, and explain a NormalizedURL."""
+        extraction = extract_features_from_normalized(norm)
         row = pd.DataFrame(
             [[extraction.features[name] for name in self.feature_names]],
             columns=list(self.feature_names),
@@ -95,8 +134,11 @@ class PhishingPredictor:
         probabilities = self.model.predict_proba(row)[0]
         ml_risk_score = round(float(probabilities[1]), 4)
 
+        local_contributions = self._compute_local_contributions(extraction, ml_risk_score)
+
         final_risk_score = ml_risk_score
         ip_policy_applied = False
+        decision_source = "ml_model"
         if extraction.features["has_ip_hostname"] >= 1.0:
             has_extra_risk = (
                 extraction.features["suspicious_keyword_count"] >= 1.0
@@ -112,6 +154,7 @@ class PhishingPredictor:
             if ml_risk_score < ip_floor:
                 final_risk_score = round(float(ip_floor), 4)
                 ip_policy_applied = True
+                decision_source = "ml_model+ip_policy"
 
         verdict = self._classify_score(final_risk_score)
         reasons = generate_reasons(
@@ -119,12 +162,13 @@ class PhishingPredictor:
             risk_score=final_risk_score,
             ml_risk_score=ml_risk_score,
             ip_policy_applied=ip_policy_applied,
+            local_contributions=local_contributions,
             feature_importances=self.feature_importances,
             benign_stats=self.benign_stats,
         )
 
         return PredictionResult(
-            input_url=raw_url,
+            input_url=raw_url if raw_url is not None else norm.original_url,
             normalized_url=extraction.normalized.normalized_url,
             hostname=extraction.normalized.hostname,
             verdict=verdict,
@@ -132,4 +176,10 @@ class PhishingPredictor:
             model_version=self.model_version,
             reasons=reasons,
             features=extraction.features,
+            decision_source=decision_source,
         )
+
+    def predict(self, raw_url: str) -> PredictionResult:
+        """Validate URL, extract features, score with ML model + IP policy, and explain."""
+        norm = validate_and_normalize_url(raw_url)
+        return self.predict_normalized(norm, raw_url=raw_url)

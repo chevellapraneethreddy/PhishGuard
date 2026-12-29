@@ -8,6 +8,7 @@ from contextlib import asynccontextmanager
 from fastapi import FastAPI
 
 from backend.app.api.routes import router
+from backend.app.cache import URLScanCache
 from backend.app.config import Settings, get_settings
 from backend.app.database.db import create_db_engine, create_session_factory, init_db
 from backend.app.ml.predictor import PhishingPredictor
@@ -24,13 +25,20 @@ def _configure_logging(level: str) -> None:
     )
 
 
-def create_app(settings: Settings | None = None) -> FastAPI:
+def create_app(
+    settings: Settings | None = None,
+    cache: URLScanCache | None = None,
+) -> FastAPI:
     """Build and configure the FastAPI application instance."""
     runtime_settings = settings or get_settings()
     _configure_logging(runtime_settings.log_level)
 
     engine = create_db_engine(runtime_settings.database_url)
     session_factory = create_session_factory(engine)
+    scan_cache = cache or URLScanCache(
+        ttl_seconds=runtime_settings.cache_ttl_seconds,
+        max_size=runtime_settings.cache_max_size,
+    )
 
     @asynccontextmanager
     async def lifespan(application: FastAPI):
@@ -56,6 +64,7 @@ def create_app(settings: Settings | None = None) -> FastAPI:
     app.state.settings = runtime_settings
     app.state.engine = engine
     app.state.session_factory = session_factory
+    app.state.cache = scan_cache
     app.include_router(router)
     return app
 

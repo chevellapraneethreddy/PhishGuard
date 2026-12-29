@@ -1,4 +1,4 @@
-"""Train and evaluate the Day 1 baseline phishing URL classifier."""
+"""Train, cross-validate, and evaluate the Day 2 phishing URL classifier."""
 
 from __future__ import annotations
 
@@ -8,6 +8,7 @@ from datetime import datetime, timezone
 from pathlib import Path
 
 import joblib
+import numpy as np
 import pandas as pd
 from sklearn.ensemble import GradientBoostingClassifier
 from sklearn.metrics import (
@@ -18,16 +19,29 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
+from sklearn.model_selection import StratifiedGroupKFold, cross_validate
 
 from backend.app.config import MODELS_DIR, PROCESSED_DATASETS_DIR
 from backend.app.ml.features import FEATURE_NAMES
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "gb-baseline-v1.1.0"
+MODEL_VERSION = "gb-day2-v2.0.0"
 RANDOM_SEED = 42
 DEFAULT_PHISHING_THRESHOLD = 0.70
 DEFAULT_SUSPICIOUS_THRESHOLD = 0.40
+
+
+def _build_classifier(seed: int = RANDOM_SEED) -> GradientBoostingClassifier:
+    """Construct the CV-selected Day 2 GradientBoostingClassifier."""
+    return GradientBoostingClassifier(
+        n_estimators=300,
+        learning_rate=0.08,
+        max_depth=4,
+        min_samples_leaf=5,
+        subsample=0.85,
+        random_state=seed,
+    )
 
 
 def _compute_benign_stats(train_df: pd.DataFrame) -> dict[str, dict[str, float]]:
@@ -44,12 +58,35 @@ def _compute_benign_stats(train_df: pd.DataFrame) -> dict[str, dict[str, float]]
     return stats
 
 
+def _run_group_cv(train_df: pd.DataFrame, feature_cols: list[str], seed: int) -> dict[str, object]:
+    """Run 5-fold StratifiedGroupKFold CV on train_df without touching test.csv."""
+    cv = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=seed)
+    res = cross_validate(
+        _build_classifier(seed),
+        train_df[feature_cols].astype(float),
+        train_df["label"].astype(int),
+        groups=train_df["group"],
+        cv=cv,
+        scoring=["accuracy", "precision", "recall", "f1", "roc_auc"],
+        n_jobs=-1,
+    )
+    return {
+        "cv_folds": 5,
+        "accuracy_mean": round(float(np.mean(res["test_accuracy"])), 4),
+        "precision_mean": round(float(np.mean(res["test_precision"])), 4),
+        "recall_mean": round(float(np.mean(res["test_recall"])), 4),
+        "f1_mean": round(float(np.mean(res["test_f1"])), 4),
+        "f1_std": round(float(np.std(res["test_f1"])), 4),
+        "roc_auc_mean": round(float(np.mean(res["test_roc_auc"])), 4),
+    }
+
+
 def train_and_evaluate(
     processed_dir: Path = PROCESSED_DATASETS_DIR,
     models_dir: Path = MODELS_DIR,
     seed: int = RANDOM_SEED,
 ) -> dict[str, object]:
-    """Train RandomForest baseline on train.csv, evaluate on held-out test.csv, and save artifacts."""
+    """Validate via group CV on train.csv, evaluate once on held-out test.csv, and save."""
     train_path = processed_dir / "train.csv"
     test_path = processed_dir / "test.csv"
     if not train_path.exists() or not test_path.exists():
@@ -61,17 +98,22 @@ def train_and_evaluate(
     test_df = pd.read_csv(test_path)
 
     feature_cols = list(FEATURE_NAMES)
+    cv_metrics = _run_group_cv(train_df, feature_cols, seed)
+    logger.info(
+        "5-fold train group CV -> Precision: %.4f | Recall: %.4f | F1: %.4f (+/- %.4f) | ROC-AUC: %.4f",
+        cv_metrics["precision_mean"],
+        cv_metrics["recall_mean"],
+        cv_metrics["f1_mean"],
+        cv_metrics["f1_std"],
+        cv_metrics["roc_auc_mean"],
+    )
+
     x_train = train_df[feature_cols].astype(float)
     y_train = train_df["label"].astype(int)
     x_test = test_df[feature_cols].astype(float)
     y_test = test_df["label"].astype(int)
 
-    model = GradientBoostingClassifier(
-        n_estimators=100,
-        learning_rate=0.1,
-        max_depth=3,
-        random_state=seed,
-    )
+    model = _build_classifier(seed)
     model.fit(x_train, y_train)
 
     y_pred = model.predict(x_test)
@@ -117,9 +159,11 @@ def train_and_evaluate(
         "random_seed": seed,
         "feature_names": feature_cols,
         "hyperparameters": {
-            "n_estimators": 100,
-            "learning_rate": 0.1,
-            "max_depth": 3,
+            "n_estimators": 300,
+            "learning_rate": 0.08,
+            "max_depth": 4,
+            "min_samples_leaf": 5,
+            "subsample": 0.85,
         },
         "thresholds": {
             "phishing": DEFAULT_PHISHING_THRESHOLD,
@@ -127,6 +171,7 @@ def train_and_evaluate(
         },
         "feature_importances": importances,
         "benign_training_stats": benign_stats,
+        "cv_metrics": cv_metrics,
         "evaluation_metrics": metrics,
     }
     config_path.write_text(json.dumps(config_payload, indent=2), encoding="utf-8")

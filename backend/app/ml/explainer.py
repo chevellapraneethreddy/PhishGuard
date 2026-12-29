@@ -1,8 +1,44 @@
-"""Explainable risk reason generation distinguishing heuristics from model evidence."""
+"""Explainable risk reason generation distinguishing heuristics from model contributions."""
 
 from __future__ import annotations
 
 from backend.app.ml.features import FeatureExtractionResult
+
+# Simple-English descriptions for model features when explaining local probability shifts.
+_FEATURE_DESCRIPTIONS: dict[str, str] = {
+    "url_length": "total URL length",
+    "hostname_length": "domain/hostname length",
+    "dot_count": "number of dots in the URL",
+    "hyphen_count": "number of hyphens in the URL",
+    "digit_count": "number of digits in the URL",
+    "is_https": "HTTPS vs. HTTP scheme",
+    "has_ip_hostname": "raw IP-literal host indicator",
+    "has_punycode": "Punycode lookalike encoding",
+    "suspicious_keyword_count": "phishing-associated keywords",
+    "url_entropy": "overall URL character randomness (entropy)",
+    "has_suspicious_tld": "high-risk top-level domain",
+    "subdomain_count": "subdomain depth",
+    "hostname_digit_count": "digits inside the hostname",
+    "hostname_hyphen_count": "hyphens inside the hostname",
+    "hostname_entropy": "hostname character randomness (entropy)",
+    "path_length": "URL path length",
+    "query_length": "query string length",
+    "query_param_count": "number of query parameters",
+    "has_at_symbol": "'@' destination-masking symbol",
+    "is_abused_hosting": "shared/free hosting subdomain",
+    "is_institutional_tld": "institutional domain suffix (.edu/.gov)",
+    "brand_impersonation_host": "brand name inside a non-official hostname",
+    "brand_impersonation_path": "brand name inside the URL path/query",
+    "typosquatting_score": "typosquatting/homoglyph similarity to a known brand",
+    "hostname_vowel_ratio": "hostname vowel ratio",
+}
+
+
+def _format_feature_value(name: str, value: float) -> str:
+    """Format numeric feature values cleanly for human readers."""
+    if name in {"url_entropy", "hostname_entropy", "hostname_vowel_ratio", "typosquatting_score"}:
+        return f"{value:.2f}"
+    return str(int(round(value)))
 
 
 def generate_reasons(
@@ -10,27 +46,23 @@ def generate_reasons(
     risk_score: float,
     ml_risk_score: float | None = None,
     ip_policy_applied: bool = False,
+    local_contributions: dict[str, float] | None = None,
     feature_importances: dict[str, float] | None = None,
     benign_stats: dict[str, dict[str, float]] | None = None,
     max_reasons: int = 6,
 ) -> list[str]:
-    """Produce transparent explanations distinguishing heuristic indicators from model evidence."""
+    """Produce simple-English reasons distinguishing heuristic warnings from model contributions."""
     f = extraction.features
-    importances = feature_importances or {}
     stats = benign_stats or {}
+    contribs = local_contributions or {}
+    brand_res = extraction.brand_analysis
 
     def _median(name: str, default: float) -> float:
         return stats.get(name, {}).get("median", default)
 
-    def _p95(name: str, default: float) -> float:
-        return stats.get(name, {}).get("p95", default)
+    heuristic_reasons: list[tuple[float, str]] = []
 
-    def _imp(name: str, default: float = 0.0) -> float:
-        return importances.get(name, default)
-
-    candidates: list[tuple[float, str]] = []
-
-    # --- Heuristic security indicators (rule-based, independent of ML tree weights) ---
+    # --- 1. Heuristic security warnings (explicit rules, independent of ML tree weights) ---
     if f["has_ip_hostname"] >= 1.0:
         note = (
             f"[Heuristic] Uses a raw IP address ({extraction.normalized.hostname}) instead of a registered domain name"
@@ -41,13 +73,61 @@ def generate_reasons(
             )
         else:
             note += "."
-        candidates.append((1.0, note))
+        heuristic_reasons.append((1.0, note))
+
+    if brand_res.typosquat_matches:
+        cand, brand, dist, kind = brand_res.typosquat_matches[0]
+        if kind == "homoglyph":
+            msg = (
+                f"[Heuristic] Hostname label '{cand}' visually mimics the known brand '{brand}' "
+                f"(character/digit substitution) on a non-official domain ({extraction.registrable_domain})."
+            )
+        else:
+            msg = (
+                f"[Heuristic] Hostname label '{cand}' closely resembles the known brand '{brand}' "
+                f"(possible typosquatting, edit distance {dist}) on '{extraction.registrable_domain}'."
+            )
+        heuristic_reasons.append((0.96, msg))
+
+    if brand_res.impersonated_host_brands:
+        brands = ", ".join(brand_res.impersonated_host_brands[:3])
+        heuristic_reasons.append(
+            (
+                0.94,
+                f"[Heuristic] Hostname embeds known brand name(s) ({brands}) while using an unrelated domain '{extraction.registrable_domain}'.",
+            )
+        )
+
+    if brand_res.impersonated_path_brands:
+        brands = ", ".join(brand_res.impersonated_path_brands[:3])
+        heuristic_reasons.append(
+            (
+                0.80,
+                f"[Heuristic] URL path/query references known brand(s) ({brands}) on an unrelated domain '{extraction.registrable_domain}'.",
+            )
+        )
 
     if f["has_punycode"] >= 1.0:
-        candidates.append(
+        heuristic_reasons.append(
             (
-                0.90,
-                "[Heuristic] Hostname contains Punycode ('xn--') encoding, which can disguise homograph lookalike domains.",
+                0.92,
+                "[Heuristic] Hostname contains Punycode ('xn--') encoding, which can disguise lookalike international characters.",
+            )
+        )
+
+    if f.get("has_at_symbol", 0.0) >= 1.0:
+        heuristic_reasons.append(
+            (
+                0.88,
+                "[Heuristic] URL contains an '@' symbol, a technique used to mask the true destination host.",
+            )
+        )
+
+    if f.get("is_abused_hosting", 0.0) >= 1.0:
+        heuristic_reasons.append(
+            (
+                0.76,
+                f"[Heuristic] Hosted on a shared/free subdomain platform ({extraction.registrable_domain}), frequently abused for phishing pages.",
             )
         )
 
@@ -55,125 +135,90 @@ def generate_reasons(
     if kw_count > 0:
         shown = ", ".join(extraction.matched_keywords[:5])
         suffix = ", ..." if len(extraction.matched_keywords) > 5 else ""
-        candidates.append(
+        heuristic_reasons.append(
             (
-                0.70 + 0.05 * min(kw_count, 4),
-                f"[Heuristic] Contains {kw_count} phishing-associated keyword(s): {shown}{suffix}.",
+                0.72 + 0.03 * min(kw_count, 4),
+                f"[Heuristic] Contains {kw_count} phishing-related keyword(s): {shown}{suffix}.",
             )
         )
 
     if f["has_suspicious_tld"] >= 1.0 and extraction.tld:
-        candidates.append(
+        heuristic_reasons.append(
             (
-                0.65,
-                f"[Heuristic] Uses a frequently abused top-level domain (.{extraction.tld}).",
+                0.68,
+                f"[Heuristic] Uses a high-abuse top-level domain (.{extraction.tld}).",
             )
         )
 
     if f["is_https"] < 1.0:
-        candidates.append(
+        heuristic_reasons.append(
             (
                 0.55,
-                "[Heuristic] Uses unencrypted HTTP rather than HTTPS.",
+                "[Heuristic] Uses unencrypted HTTP instead of HTTPS.",
             )
         )
 
-    # --- Model-derived statistical indicators (weighted by trained RF importances & benign baselines) ---
-    subdomains = int(f["subdomain_count"])
-    if subdomains >= 2:
-        imp = _imp("subdomain_count", 0.05)
-        candidates.append(
-            (
-                0.40 + imp * subdomains,
-                f"[Model Feature] Contains {subdomains} subdomain levels (benign p95: {int(_p95('subdomain_count', 1.0))}, model importance {imp:.3f}).",
-            )
-        )
-
-    url_len = int(f["url_length"])
-    url_len_median = int(_median("url_length", 35.0))
-    url_len_p95 = int(_p95("url_length", 85.0))
-    if url_len > max(url_len_p95, url_len_median * 2):
-        imp = _imp("url_length", 0.15)
-        candidates.append(
-            (
-                0.35 + imp,
-                f"[Model Feature] Long URL ({url_len} chars vs. benign training median {url_len_median} / p95 {url_len_p95}, model importance {imp:.3f}).",
-            )
-        )
-
-    host_len = int(f["hostname_length"])
-    host_len_median = int(_median("hostname_length", 15.0))
-    host_len_p95 = int(_p95("hostname_length", 25.0))
-    if host_len > max(host_len_p95, 28):
-        imp = _imp("hostname_length", 0.08)
-        candidates.append(
-            (
-                0.30 + imp,
-                f"[Model Feature] Long hostname ({host_len} chars vs. benign median {host_len_median} / p95 {host_len_p95}, model importance {imp:.3f}).",
-            )
-        )
-
-    hyphens = int(f["hyphen_count"])
-    hyphen_p95 = int(_p95("hyphen_count", 3.0))
-    if hyphens >= max(4, hyphen_p95 + 1):
-        imp = _imp("hyphen_count", 0.06)
-        candidates.append(
-            (
-                0.25 + imp,
-                f"[Model Feature] High hyphen count ({hyphens} hyphens vs. benign p95 {hyphen_p95}, model importance {imp:.3f}).",
-            )
-        )
-
-    digits = int(f["digit_count"])
-    digit_p95 = int(_p95("digit_count", 6.0))
-    if digits >= max(6, digit_p95 + 1):
-        imp = _imp("digit_count", 0.06)
-        candidates.append(
-            (
-                0.25 + imp,
-                f"[Model Feature] High digit count ({digits} digits vs. benign p95 {digit_p95}, model importance {imp:.3f}).",
-            )
-        )
-
-    dots = int(f["dot_count"])
-    dot_p95 = int(_p95("dot_count", 3.0))
-    if dots >= max(4, dot_p95 + 1):
-        imp = _imp("dot_count", 0.06)
-        candidates.append(
-            (
-                0.22 + imp,
-                f"[Model Feature] Elevated dot count ({dots} dots vs. benign p95 {dot_p95}, model importance {imp:.3f}).",
-            )
-        )
-
-    entropy = float(f["url_entropy"])
-    entropy_p95 = float(_p95("url_entropy", 4.45))
-    if entropy > max(4.45, entropy_p95):
-        imp = _imp("url_entropy", 0.08)
-        candidates.append(
-            (
-                0.28 + imp,
-                f"[Model Feature] Elevated URL character entropy ({entropy:.2f} bits vs. benign p95 {entropy_p95:.2f}, model importance {imp:.3f}).",
-            )
-        )
-
-    candidates.sort(key=lambda item: item[0], reverse=True)
-    reasons = [msg for _, msg in candidates[:max_reasons]]
-
-    if not reasons:
-        clean_reasons = [
-            f"[Model Feature] URL lexical profile (length {url_len}, entropy {entropy:.2f} bits, {dots} dots) aligns with benign training baselines.",
-            "[Heuristic] Uses HTTPS with no suspicious keywords, IP hostnames, Punycode, or high-risk TLDs.",
-        ]
+    # --- 2. Actual local ML model contributions (ablation vs benign training median) ---
+    model_reasons: list[tuple[float, str]] = []
+    if contribs:
         if risk_score >= 0.40:
-            clean_reasons.append(
-                f"[Model Feature] Combined model probability ({risk_score:.4f}) falls in the elevated risk range."
+            # Show the strongest risk-increasing model features for this specific URL.
+            positive = [(k, v) for k, v in contribs.items() if v >= 0.02]
+            positive.sort(key=lambda item: item[1], reverse=True)
+            for name, delta in positive[:3]:
+                desc = _FEATURE_DESCRIPTIONS.get(name, name)
+                val_str = _format_feature_value(name, f[name])
+                med_str = _format_feature_value(name, _median(name, 0.0))
+                model_reasons.append(
+                    (
+                        0.50 + delta,
+                        f"[Model Contribution] {desc.capitalize()} ({val_str} vs. benign median {med_str}) increased predicted phishing risk by +{delta:.3f}.",
+                    )
+                )
+        else:
+            # Show the strongest benign (risk-reducing) model features for this URL.
+            negative = [(k, v) for k, v in contribs.items() if v <= -0.02]
+            negative.sort(key=lambda item: item[1])
+            for name, delta in negative[:2]:
+                desc = _FEATURE_DESCRIPTIONS.get(name, name)
+                val_str = _format_feature_value(name, f[name])
+                model_reasons.append(
+                    (
+                        0.40 + abs(delta),
+                        f"[Model Contribution] {desc.capitalize()} ({val_str}) reduced predicted phishing risk by {delta:.3f}.",
+                    )
+                )
+
+    heuristic_reasons.sort(key=lambda item: item[0], reverse=True)
+
+    combined: list[str] = []
+    # Reserve space for both heuristic warnings and actual model contributions.
+    if heuristic_reasons and model_reasons:
+        for _, msg in heuristic_reasons[: max_reasons - len(model_reasons[:2])]:
+            combined.append(msg)
+        for _, msg in model_reasons[:2]:
+            if len(combined) < max_reasons:
+                combined.append(msg)
+    else:
+        for _, msg in (heuristic_reasons + model_reasons)[:max_reasons]:
+            combined.append(msg)
+
+    if not heuristic_reasons:
+        if f["is_https"] >= 1.0 and len(combined) < max_reasons:
+            combined.append(
+                "[Heuristic] Uses HTTPS with no brand impersonation, typosquatting, IP hostnames, Punycode, or high-risk TLDs."
             )
-        return clean_reasons
+        if risk_score >= 0.40 and len(combined) < max_reasons:
+            combined.append(
+                f"[Model Contribution] Combined model probability ({risk_score:.4f}) falls in the elevated risk range."
+            )
 
-    if risk_score < 0.40:
-        reasons.append(
-            f"[Model Feature] Overall model score ({risk_score:.4f}) remains within the benign range."
-        )
+    if not combined:
+        url_len = int(f["url_length"])
+        entropy = float(f["url_entropy"])
+        combined = [
+            f"[Model Contribution] URL lexical profile (length {url_len}, entropy {entropy:.2f} bits, score {risk_score:.4f}) aligns with benign training examples.",
+            "[Heuristic] Uses HTTPS with no brand impersonation, typosquatting, IP hostnames, Punycode, or high-risk TLDs.",
+        ]
 
-    return reasons[:max_reasons]
+    return combined[:max_reasons]

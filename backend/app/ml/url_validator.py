@@ -96,7 +96,7 @@ def _parse_obfuscated_ipv4(hostname: str) -> str | None:
     return None
 
 
-def _normalize_hostname(raw_hostname: str) -> tuple[str, bool]:
+def normalize_hostname(raw_hostname: str) -> tuple[str, bool]:
     """Validate and normalize a hostname (ASCII, IDNA punycode, or IP literal)."""
     cleaned = raw_hostname.strip().rstrip(".").lower()
     if not cleaned:
@@ -185,7 +185,7 @@ def validate_and_normalize_url(raw_url: str) -> NormalizedURL:
     if not raw_hostname:
         raise URLValidationError("URL is missing a valid hostname.")
 
-    hostname, is_ip = _normalize_hostname(raw_hostname)
+    hostname, is_ip = normalize_hostname(raw_hostname)
 
     # Rebuild netloc preserving userinfo if present (common phishing obfuscation)
     # while normalizing hostname and stripping default ports.

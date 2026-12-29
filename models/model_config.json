@@ -1,7 +1,7 @@
 {
-  "model_version": "gb-baseline-v1.1.0",
+  "model_version": "gb-day2-v2.0.0",
   "algorithm": "GradientBoostingClassifier",
-  "trained_at_utc": "2026-12-16T09:02:22.499518+00:00",
+  "trained_at_utc": "2026-12-29T05:23:30.159136+00:00",
   "random_seed": 42,
   "feature_names": [
     "url_length",
@@ -15,30 +15,58 @@
     "suspicious_keyword_count",
     "url_entropy",
     "has_suspicious_tld",
-    "subdomain_count"
+    "subdomain_count",
+    "hostname_digit_count",
+    "hostname_hyphen_count",
+    "hostname_entropy",
+    "path_length",
+    "query_length",
+    "query_param_count",
+    "has_at_symbol",
+    "is_abused_hosting",
+    "is_institutional_tld",
+    "brand_impersonation_host",
+    "brand_impersonation_path",
+    "typosquatting_score",
+    "hostname_vowel_ratio"
   ],
   "hyperparameters": {
-    "n_estimators": 100,
-    "learning_rate": 0.1,
-    "max_depth": 3
+    "n_estimators": 300,
+    "learning_rate": 0.08,
+    "max_depth": 4,
+    "min_samples_leaf": 5,
+    "subsample": 0.85
   },
   "thresholds": {
     "phishing": 0.7,
     "suspicious": 0.4
   },
   "feature_importances": {
-    "url_length": 0.117926,
-    "hostname_length": 0.432781,
-    "dot_count": 0.009663,
-    "hyphen_count": 0.061295,
-    "digit_count": 0.067359,
-    "is_https": 0.019096,
-    "has_ip_hostname": 0.0041,
-    "has_punycode": 0.0,
-    "suspicious_keyword_count": 0.129157,
-    "url_entropy": 0.034981,
-    "has_suspicious_tld": 0.064294,
-    "subdomain_count": 0.059347
+    "url_length": 0.025962,
+    "hostname_length": 0.093265,
+    "dot_count": 0.007312,
+    "hyphen_count": 0.066216,
+    "digit_count": 0.045835,
+    "is_https": 0.018922,
+    "has_ip_hostname": 0.001611,
+    "has_punycode": 0.000204,
+    "suspicious_keyword_count": 0.101673,
+    "url_entropy": 0.033952,
+    "has_suspicious_tld": 0.044119,
+    "subdomain_count": 0.03827,
+    "hostname_digit_count": 0.032127,
+    "hostname_hyphen_count": 0.03548,
+    "hostname_entropy": 0.280274,
+    "path_length": 0.084341,
+    "query_length": 0.008091,
+    "query_param_count": 0.004597,
+    "has_at_symbol": 0.003419,
+    "is_abused_hosting": 0.03065,
+    "is_institutional_tld": 0.013272,
+    "brand_impersonation_host": 0.007963,
+    "brand_impersonation_path": 0.006034,
+    "typosquatting_score": 0.001588,
+    "hostname_vowel_ratio": 0.014824
   },
   "benign_training_stats": {
     "url_length": {
@@ -82,7 +110,7 @@
       "p95": 0.0
     },
     "suspicious_keyword_count": {
-      "mean": 0.0267,
+      "mean": 0.0259,
       "median": 0.0,
       "p95": 0.0
     },
@@ -100,14 +128,88 @@
       "mean": 0.61,
       "median": 1.0,
       "p95": 1.0
+    },
+    "hostname_digit_count": {
+      "mean": 0.0988,
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "hostname_hyphen_count": {
+      "mean": 0.0466,
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "hostname_entropy": {
+      "mean": 3.2203,
+      "median": 3.281,
+      "p95": 3.7199
+    },
+    "path_length": {
+      "mean": 29.4779,
+      "median": 24.0,
+      "p95": 83.0
+    },
+    "query_length": {
+      "mean": 3.6557,
+      "median": 0.0,
+      "p95": 22.0
+    },
+    "query_param_count": {
+      "mean": 0.1872,
+      "median": 0.0,
+      "p95": 2.0
+    },
+    "has_at_symbol": {
+      "mean": 0.0006,
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "is_abused_hosting": {
+      "mean": 0.0,
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "is_institutional_tld": {
+      "mean": 0.0504,
+      "median": 0.0,
+      "p95": 1.0
+    },
+    "brand_impersonation_host": {
+      "mean": 0.0022,
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "brand_impersonation_path": {
+      "mean": 0.0046,
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "typosquatting_score": {
+      "mean": 0.0013,
+      "median": 0.0,
+      "p95": 0.0
+    },
+    "hostname_vowel_ratio": {
+      "mean": 0.3699,
+      "median": 0.375,
+      "p95": 0.6
     }
   },
+  "cv_metrics": {
+    "cv_folds": 5,
+    "accuracy_mean": 0.8929,
+    "precision_mean": 0.8702,
+    "recall_mean": 0.9238,
+    "f1_mean": 0.8961,
+    "f1_std": 0.011,
+    "roc_auc_mean": 0.9636
+  },
   "evaluation_metrics": {
-    "accuracy": 0.8357,
-    "precision": 0.84,
-    "recall": 0.8295,
-    "f1_score": 0.8347,
-    "roc_auc": 0.9244,
+    "accuracy": 0.924,
+    "precision": 0.9253,
+    "recall": 0.9225,
+    "f1_score": 0.9239,
+    "roc_auc": 0.9758,
     "confusion_matrix": {
       "labels": [
         "benign (0)",
@@ -115,18 +217,18 @@
       ],
       "matrix": [
         [
-          1684,
-          316
+          1851,
+          149
         ],
         [
-          341,
-          1659
+          155,
+          1845
         ]
       ],
-      "tn": 1684,
-      "fp": 316,
-      "fn": 341,
-      "tp": 1659
+      "tn": 1851,
+      "fp": 149,
+      "fn": 155,
+      "tp": 1845
     },
     "test_samples": 4000,
     "train_samples": 16000

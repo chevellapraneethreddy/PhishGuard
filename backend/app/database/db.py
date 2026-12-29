@@ -26,11 +26,35 @@ def create_session_factory(engine: Engine) -> sessionmaker[Session]:
     return sessionmaker(bind=engine, autoflush=False, autocommit=False, expire_on_commit=False)
 
 
+def _migrate_sqlite_scan_history(engine: Engine) -> None:
+    """Safely add Day 2 columns to an existing Day 1 scan_history SQLite table."""
+    if engine.dialect.name != "sqlite":
+        return
+    with engine.begin() as conn:
+        cols = {
+            row[1]
+            for row in conn.execute(text("PRAGMA table_info(scan_history)")).fetchall()
+        }
+        if "decision_source" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE scan_history ADD COLUMN decision_source VARCHAR(32) NOT NULL DEFAULT 'ml_model'"
+                )
+            )
+        if "cached" not in cols:
+            conn.execute(
+                text(
+                    "ALTER TABLE scan_history ADD COLUMN cached BOOLEAN NOT NULL DEFAULT 0"
+                )
+            )
+
+
 def init_db(engine: Engine) -> None:
     """Create all database tables if they do not already exist."""
     from backend.app.database import models  # noqa: F401
 
     Base.metadata.create_all(bind=engine)
+    _migrate_sqlite_scan_history(engine)
     logger.info("Initialized database schema.")
 
 
