@@ -1,0 +1,287 @@
+import { useCallback, useEffect, useState } from "react";
+import {
+  Activity,
+  AlertTriangle,
+  Cpu,
+  History,
+  ListChecks,
+  RefreshCw,
+  Shield,
+  ShieldAlert,
+} from "lucide-react";
+import {
+  createListEntry,
+  DEFAULT_API_BASE,
+  fetchHealth,
+  fetchModelInfo,
+  fetchOverviewStats,
+  validateApiBaseUrl,
+} from "./api";
+import { ListsSection } from "./components/ListsSection";
+import { ModelInfoSection } from "./components/ModelInfoSection";
+import { OverviewSection } from "./components/OverviewSection";
+import { ReportsSection } from "./components/ReportsSection";
+import { ScanHistorySection } from "./components/ScanHistorySection";
+import { TopDomainsSection } from "./components/TopDomainsSection";
+import type {
+  HealthResponse,
+  ModelInfoResponse,
+  OverviewStatsResponse,
+  ScanHistoryItem,
+} from "./types";
+
+type TabId = "overview" | "history" | "domains" | "lists" | "reports" | "model";
+
+export function App() {
+  const [activeTab, setActiveTab] = useState<TabId>("overview");
+  const [apiBaseUrl, setApiBaseUrl] = useState<string>(
+    () => localStorage.getItem("phishguard_dashboard_api") || DEFAULT_API_BASE
+  );
+  const [apiDraft, setApiDraft] = useState(apiBaseUrl);
+  const [refreshToken, setRefreshToken] = useState(0);
+
+  const [health, setHealth] = useState<HealthResponse | null>(null);
+  const [overview, setOverview] = useState<OverviewStatsResponse | null>(null);
+  const [modelInfo, setModelInfo] = useState<ModelInfoResponse | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [globalError, setGlobalError] = useState<string | null>(null);
+  const [bannerMsg, setBannerMsg] = useState<string | null>(null);
+
+  const [prefillReportUrl, setPrefillReportUrl] = useState<string>("");
+  const [prefillScanId, setPrefillScanId] = useState<number | null>(null);
+
+  const triggerRefresh = useCallback(() => {
+    setRefreshToken((t) => t + 1);
+  }, []);
+
+  useEffect(() => {
+    let active = true;
+    setLoading(true);
+    setGlobalError(null);
+
+    Promise.all([
+      fetchHealth(apiBaseUrl),
+      fetchOverviewStats(apiBaseUrl),
+      fetchModelInfo(apiBaseUrl),
+    ])
+      .then(([h, ov, mi]) => {
+        if (!active) return;
+        setHealth(h);
+        setOverview(ov);
+        setModelInfo(mi);
+      })
+      .catch((err) => {
+        if (!active) return;
+        setHealth(null);
+        setGlobalError(
+          err instanceof Error
+            ? `Cannot reach PhishGuard backend (${err.message})`
+            : "Cannot reach PhishGuard backend."
+        );
+      })
+      .finally(() => {
+        if (active) setLoading(false);
+      });
+
+    return () => {
+      active = false;
+    };
+  }, [apiBaseUrl, refreshToken]);
+
+  function handleApplyApiUrl(e: React.FormEvent) {
+    e.preventDefault();
+    setBannerMsg(null);
+    setGlobalError(null);
+    try {
+      const cleaned = validateApiBaseUrl(apiDraft);
+      localStorage.setItem("phishguard_dashboard_api", cleaned);
+      setApiDraft(cleaned);
+      setApiBaseUrl(cleaned);
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Invalid API URL.");
+    }
+  }
+
+  async function handleQuickListRule(listType: "allow" | "block", scan: ScanHistoryItem) {
+    setBannerMsg(null);
+    setGlobalError(null);
+    try {
+      await createListEntry(apiBaseUrl, {
+        list_type: listType,
+        entry_type: "domain",
+        value: scan.hostname,
+        reason: `Added from scan #${scan.id}`,
+      });
+      setBannerMsg(`Added ${scan.hostname} to ${listType} list.`);
+      triggerRefresh();
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Failed to update list.");
+    }
+  }
+
+  async function handleBlockDomain(hostname: string) {
+    setBannerMsg(null);
+    setGlobalError(null);
+    try {
+      await createListEntry(apiBaseUrl, {
+        list_type: "block",
+        entry_type: "domain",
+        value: hostname,
+        reason: "Blocked from Top Flagged Domains",
+      });
+      setBannerMsg(`Blocked domain ${hostname}.`);
+      triggerRefresh();
+    } catch (err) {
+      setGlobalError(err instanceof Error ? err.message : "Failed to block domain.");
+    }
+  }
+
+  function handleOpenReport(scan: ScanHistoryItem) {
+    setPrefillReportUrl(scan.normalized_url);
+    setPrefillScanId(scan.id);
+    setActiveTab("reports");
+  }
+
+  const navItems: { id: TabId; label: string; icon: React.ReactNode; badge?: number }[] = [
+    { id: "overview", label: "Overview", icon: <Activity size={16} /> },
+    { id: "history", label: "Scan History", icon: <History size={16} /> },
+    { id: "domains", label: "Top Flagged Domains", icon: <ShieldAlert size={16} /> },
+    { id: "lists", label: "Allow / Block Lists", icon: <ListChecks size={16} /> },
+    {
+      id: "reports",
+      label: "False-Positive Reports",
+      icon: <AlertTriangle size={16} />,
+      badge: overview?.pending_reports_count || undefined,
+    },
+    { id: "model", label: "Model Information", icon: <Cpu size={16} /> },
+  ];
+
+  const titles: Record<TabId, string> = {
+    overview: "Security Overview",
+    history: "URL Scan History",
+    domains: "Top Flagged Domains",
+    lists: "Allow & Block Lists",
+    reports: "False-Positive Reports",
+    model: "ML Model & Telemetry",
+  };
+
+  return (
+    <div className="layout">
+      <aside className="sidebar">
+        <div className="brand">
+          <div className="brand-icon">
+            <Shield size={20} />
+          </div>
+          <div>
+            <h1 className="brand-title">PhishGuard</h1>
+            <p className="brand-sub">Admin Console</p>
+          </div>
+        </div>
+
+        <nav className="nav" aria-label="Dashboard Navigation">
+          {navItems.map((item) => (
+            <button
+              key={item.id}
+              type="button"
+              className={`nav-btn ${activeTab === item.id ? "active" : ""}`}
+              onClick={() => setActiveTab(item.id)}
+            >
+              {item.icon}
+              <span>{item.label}</span>
+              {item.badge != null && item.badge > 0 && (
+                <span className="nav-badge">{item.badge}</span>
+              )}
+            </button>
+          ))}
+        </nav>
+
+        <div className="sidebar-footer">
+          <div style={{ marginBottom: 6, color: "#94a3b8" }}>Backend Status</div>
+          {health && health.status === "ok" ? (
+            <span className="pill pill-online">Online · {health.model_version}</span>
+          ) : (
+            <span className="pill pill-offline">Unavailable</span>
+          )}
+        </div>
+      </aside>
+
+      <div className="main-area">
+        <header className="topbar">
+          <h2 className="topbar-title">{titles[activeTab]}</h2>
+          <div className="topbar-controls">
+            <form onSubmit={handleApplyApiUrl} style={{ display: "flex", gap: 8 }}>
+              <input
+                aria-label="Backend API URL"
+                className="api-input"
+                type="text"
+                value={apiDraft}
+                onChange={(e) => setApiDraft(e.target.value)}
+              />
+              <button type="submit" className="btn">
+                Connect
+              </button>
+            </form>
+            <button type="button" className="btn" onClick={triggerRefresh}>
+              <RefreshCw size={14} />
+              Refresh
+            </button>
+          </div>
+        </header>
+
+        <main className="content">
+          {globalError && <div className="alert-error">{globalError}</div>}
+          {bannerMsg && <div className="alert-info">{bannerMsg}</div>}
+
+          {activeTab === "overview" && (
+            <OverviewSection
+              apiBaseUrl={apiBaseUrl}
+              stats={overview}
+              loading={loading}
+              onScanComplete={triggerRefresh}
+            />
+          )}
+          {activeTab === "history" && (
+            <ScanHistorySection
+              apiBaseUrl={apiBaseUrl}
+              refreshToken={refreshToken}
+              onReportFalsePositive={handleOpenReport}
+              onQuickListRule={handleQuickListRule}
+            />
+          )}
+          {activeTab === "domains" && (
+            <TopDomainsSection
+              apiBaseUrl={apiBaseUrl}
+              refreshToken={refreshToken}
+              onBlockDomain={handleBlockDomain}
+            />
+          )}
+          {activeTab === "lists" && (
+            <ListsSection
+              apiBaseUrl={apiBaseUrl}
+              refreshToken={refreshToken}
+              onMutated={triggerRefresh}
+            />
+          )}
+          {activeTab === "reports" && (
+            <ReportsSection
+              apiBaseUrl={apiBaseUrl}
+              refreshToken={refreshToken}
+              prefillUrl={prefillReportUrl}
+              prefillScanId={prefillScanId}
+              onClearPrefill={() => {
+                setPrefillReportUrl("");
+                setPrefillScanId(null);
+              }}
+              onMutated={triggerRefresh}
+            />
+          )}
+          {activeTab === "model" && (
+            <ModelInfoSection modelInfo={modelInfo} loading={loading} />
+          )}
+        </main>
+      </div>
+    </div>
+  );
+}
+
+export default App;

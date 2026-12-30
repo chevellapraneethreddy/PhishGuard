@@ -18,7 +18,7 @@ class Settings:
     """Immutable runtime settings loaded from environment with safe defaults."""
 
     app_name: str = "PhishGuard API"
-    app_version: str = "0.2.0"
+    app_version: str = "0.3.0"
     database_url: str = os.getenv(
         "PHISHGUARD_DATABASE_URL",
         f"sqlite:///{(PROJECT_ROOT / 'phishguard.db').as_posix()}",
@@ -33,6 +33,14 @@ class Settings:
     suspicious_threshold: float = float(os.getenv("PHISHGUARD_SUSPICIOUS_THRESHOLD", "0.40"))
     cache_ttl_seconds: int = int(os.getenv("PHISHGUARD_CACHE_TTL_SECONDS", "300"))
     cache_max_size: int = int(os.getenv("PHISHGUARD_CACHE_MAX_SIZE", "2048"))
+    cors_origins: tuple[str, ...] = tuple(
+        origin.strip()
+        for origin in os.getenv(
+            "PHISHGUARD_CORS_ORIGINS",
+            "http://localhost:5173,http://127.0.0.1:5173,http://localhost:4173,http://127.0.0.1:4173",
+        ).split(",")
+        if origin.strip()
+    )
     log_level: str = os.getenv("PHISHGUARD_LOG_LEVEL", "INFO")
 
 

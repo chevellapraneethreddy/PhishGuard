@@ -1,0 +1,99 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PhishGuard Link Protection</title>
+  <link rel="stylesheet" href="popup.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon48.png" alt="PhishGuard" class="logo" />
+        <div>
+          <h1>PhishGuard</h1>
+          <p class="subtitle">Explainable URL Inspector</p>
+        </div>
+      </div>
+      <span id="health-pill" class="health-pill status-checking">Checking...</span>
+    </header>
+
+    <section class="panel">
+      <label for="url-input" class="label">Inspect URL</label>
+      <div class="input-row">
+        <input
+          id="url-input"
+          type="text"
+          placeholder="https://example.com/"
+          spellcheck="false"
+          autocomplete="off"
+        />
+        <button id="check-btn" type="button" class="btn-primary">Check</button>
+      </div>
+      <div class="quick-actions">
+        <button id="scan-tab-btn" type="button" class="btn-link">Use current tab URL</button>
+        <span id="protection-badge" class="protection-note">Click guard active</span>
+      </div>
+    </section>
+
+    <section id="loading-box" class="status-box hidden">
+      Scanning URL against PhishGuard...
+    </section>
+
+    <section id="error-box" class="error-box hidden" role="alert"></section>
+
+    <section id="result-card" class="result-card hidden">
+      <div class="result-top">
+        <span id="verdict-badge" class="verdict-badge">LEGITIMATE</span>
+        <span id="score-text" class="score-text">0% Risk</span>
+      </div>
+      <div class="score-bar-track">
+        <div id="score-bar-fill" class="score-bar-fill"></div>
+      </div>
+      <div id="result-url" class="result-url"></div>
+      <div class="meta-row">
+        <span id="meta-model">Model: -</span>
+        <span id="meta-source">Source: -</span>
+      </div>
+      <ul id="reasons-list" class="reasons-list"></ul>
+
+      <div id="fp-section" class="fp-section hidden">
+        <button id="toggle-fp-btn" type="button" class="btn-secondary">
+          Report False Positive
+        </button>
+        <form id="fp-form" class="fp-form hidden">
+          <textarea
+            id="fp-reason"
+            rows="2"
+            placeholder="Explain why this URL is legitimate (e.g., official portal)..."
+            required
+          ></textarea>
+          <button type="submit" class="btn-primary">Submit Report</button>
+        </form>
+        <p id="fp-status" class="fp-status hidden"></p>
+      </div>
+    </section>
+
+    <details class="settings-panel">
+      <summary>Backend &amp; Protection Settings</summary>
+      <div class="settings-body">
+        <label for="api-url-input" class="label">PhishGuard API Base URL</label>
+        <div class="input-row">
+          <input id="api-url-input" type="text" placeholder="http://127.0.0.1:8000" />
+          <button id="save-settings-btn" type="button" class="btn-secondary">Save</button>
+        </div>
+        <label class="checkbox-row">
+          <input id="link-guard-toggle" type="checkbox" checked />
+          <span>Intercept clicked HTTP/HTTPS links before navigation</span>
+        </label>
+        <p id="settings-msg" class="settings-msg"></p>
+        <p class="scope-note">
+          Privacy: Only manually checked URLs and clicked links are sent to your configured API. Browsing history is never collected.
+        </p>
+      </div>
+    </details>
+  </div>
+  <script type="module" src="popup.js"></script>
+</body>
+</html>

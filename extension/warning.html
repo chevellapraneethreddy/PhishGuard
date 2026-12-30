@@ -1,0 +1,70 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>PhishGuard Warning — Dangerous Link Blocked</title>
+  <link rel="stylesheet" href="warning.css" />
+</head>
+<body>
+  <main class="container">
+    <section class="card" role="alert">
+      <div class="header">
+        <img src="icons/icon128.png" alt="PhishGuard Shield" class="shield-icon" />
+        <div>
+          <span class="verdict-pill" id="verdict-pill">PHISHING BLOCKED</span>
+          <h1>Deceptive Website Blocked</h1>
+          <p class="lead">
+            PhishGuard prevented navigation to this link because it exhibits high-risk phishing indicators.
+          </p>
+        </div>
+      </div>
+
+      <div class="details-grid">
+        <div class="metric-box">
+          <span class="label">Risk Score</span>
+          <strong id="risk-score" class="metric-value">-</strong>
+        </div>
+        <div class="metric-box">
+          <span class="label">Model Version</span>
+          <strong id="model-version" class="metric-value">-</strong>
+        </div>
+        <div class="metric-box">
+          <span class="label">Decision Source</span>
+          <strong id="decision-source" class="metric-value">-</strong>
+        </div>
+      </div>
+
+      <div class="url-box">
+        <span class="label">Blocked Original URL (not opened)</span>
+        <code id="blocked-url">-</code>
+      </div>
+
+      <div class="reasons-box">
+        <span class="label">Detection Reasons</span>
+        <ul id="reasons-list"></ul>
+      </div>
+
+      <div class="actions">
+        <button id="back-btn" type="button" class="btn-safe">Go Back to Safety</button>
+        <button id="report-toggle-btn" type="button" class="btn-secondary">
+          Report False Positive
+        </button>
+      </div>
+
+      <form id="fp-form" class="fp-form hidden">
+        <label for="fp-reason" class="label">Why do you believe this verdict is incorrect?</label>
+        <textarea
+          id="fp-reason"
+          rows="3"
+          placeholder="Provide context so an administrator can review and allow-list if verified..."
+          required
+        ></textarea>
+        <button type="submit" class="btn-safe">Submit False-Positive Report</button>
+      </form>
+      <p id="fp-feedback" class="fp-feedback hidden"></p>
+    </section>
+  </main>
+  <script type="module" src="warning.js"></script>
+</body>
+</html>

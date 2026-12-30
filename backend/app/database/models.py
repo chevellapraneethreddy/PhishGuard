@@ -1,4 +1,4 @@
-"""SQLAlchemy ORM models for PhishGuard verdict history and allow/block lists."""
+"""SQLAlchemy ORM models for PhishGuard verdict history, lists, and FP reports."""
 
 from __future__ import annotations
 
@@ -49,6 +49,32 @@ class ListEntry(Base):
     pattern: Mapped[str] = mapped_column(String(2048), nullable=False, index=True)
     reason: Mapped[str | None] = mapped_column(String(512), nullable=True)
     created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+
+
+class FalsePositiveReport(Base):
+    """User-submitted false-positive verdict report for administrator review."""
+
+    __tablename__ = "false_positive_reports"
+
+    id: Mapped[int] = mapped_column(Integer, primary_key=True, autoincrement=True)
+    url: Mapped[str] = mapped_column(String(2048), nullable=False)
+    normalized_url: Mapped[str] = mapped_column(String(2048), nullable=False, index=True)
+    hostname: Mapped[str] = mapped_column(String(255), nullable=False, index=True)
+    reported_verdict: Mapped[str] = mapped_column(String(32), nullable=False, default="phishing")
+    scan_id: Mapped[int | None] = mapped_column(Integer, nullable=True)
+    reason: Mapped[str] = mapped_column(String(1024), nullable=False)
+    status: Mapped[str] = mapped_column(String(32), nullable=False, default="pending", index=True)
+    admin_notes: Mapped[str | None] = mapped_column(String(1024), nullable=True)
+    created_at: Mapped[datetime] = mapped_column(
+        DateTime(timezone=True),
+        nullable=False,
+        default=lambda: datetime.now(timezone.utc),
+    )
+    updated_at: Mapped[datetime] = mapped_column(
         DateTime(timezone=True),
         nullable=False,
         default=lambda: datetime.now(timezone.utc),

@@ -6,6 +6,7 @@ import logging
 from contextlib import asynccontextmanager
 
 from fastapi import FastAPI
+from fastapi.middleware.cors import CORSMiddleware
 
 from backend.app.api.routes import router
 from backend.app.cache import URLScanCache
@@ -60,6 +61,14 @@ def create_app(
         title=runtime_settings.app_name,
         version=runtime_settings.app_version,
         lifespan=lifespan,
+    )
+    app.add_middleware(
+        CORSMiddleware,
+        allow_origins=list(runtime_settings.cors_origins),
+        allow_origin_regex=r"^chrome-extension://[a-z0-9-]+$",
+        allow_credentials=False,
+        allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
+        allow_headers=["Content-Type", "Accept"],
     )
     app.state.settings = runtime_settings
     app.state.engine = engine
