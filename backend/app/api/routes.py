@@ -8,7 +8,7 @@ import math
 from datetime import datetime, timezone
 from typing import Literal
 
-from fastapi import APIRouter, Depends, HTTPException, Query, Request, status
+from fastapi import APIRouter, Depends, HTTPException, Query, Request, Response, status
 from sqlalchemy import case, func, or_, select
 from sqlalchemy.exc import IntegrityError
 from sqlalchemy.orm import Session
@@ -20,6 +20,7 @@ from backend.app.database.models import FalsePositiveReport, ListEntry, ScanReco
 from backend.app.ml.features import extract_features_from_normalized
 from backend.app.ml.predictor import PhishingPredictor
 from backend.app.ml.url_validator import URLValidationError, validate_and_normalize_url
+from backend.app.security import enforce_rate_limit, require_admin_auth, require_scan_auth
 from backend.app.schemas import (
     FalsePositiveReportCreate,
     FalsePositiveReportResponse,
@@ -149,7 +150,7 @@ def _persist_scan(
 
 @router.get("/health", response_model=HealthResponse, tags=["system"])
 def health_check(request: Request) -> HealthResponse:
-    """Report API, ML model, and SQLite database readiness."""
+    """Report API, ML model, and SQLite database liveness."""
     predictor: PhishingPredictor | None = getattr(request.app.state, "predictor", None)
     db_ok = check_db_health(request.app.state.engine)
     model_loaded = predictor is not None
@@ -159,6 +160,25 @@ def health_check(request: Request) -> HealthResponse:
         model_loaded=model_loaded,
         model_version=predictor.model_version if predictor is not None else None,
         database_ok=db_ok,
+        auth_enabled=bool(request.app.state.settings.auth_enabled),
+    )
+
+
+@router.get("/ready", response_model=HealthResponse, tags=["system"])
+def readiness_check(request: Request, response: Response) -> HealthResponse:
+    """Readiness probe returning 503 if database or ML model is unavailable."""
+    predictor: PhishingPredictor | None = getattr(request.app.state, "predictor", None)
+    db_ok = check_db_health(request.app.state.engine)
+    model_loaded = predictor is not None
+    ready = model_loaded and db_ok
+    if not ready:
+        response.status_code = status.HTTP_503_SERVICE_UNAVAILABLE
+    return HealthResponse(
+        status="ok" if ready else "not_ready",
+        model_loaded=model_loaded,
+        model_version=predictor.model_version if predictor is not None else None,
+        database_ok=db_ok,
+        auth_enabled=bool(request.app.state.settings.auth_enabled),
     )
 
 
@@ -166,6 +186,7 @@ def health_check(request: Request) -> HealthResponse:
     "/api/v1/check",
     response_model=URLCheckResponse,
     status_code=status.HTTP_200_OK,
+    dependencies=[Depends(enforce_rate_limit), Depends(require_scan_auth)],
     tags=["prediction"],
 )
 def check_url(
@@ -310,6 +331,7 @@ def check_url(
 @router.get(
     "/api/v1/stats/overview",
     response_model=OverviewStatsResponse,
+    dependencies=[Depends(enforce_rate_limit), Depends(require_admin_auth)],
     tags=["dashboard"],
 )
 def get_overview_stats(db: Session = Depends(_get_db)) -> OverviewStatsResponse:
@@ -352,6 +374,7 @@ def get_overview_stats(db: Session = Depends(_get_db)) -> OverviewStatsResponse:
 @router.get(
     "/api/v1/scans",
     response_model=ScanHistoryResponse,
+    dependencies=[Depends(enforce_rate_limit), Depends(require_admin_auth)],
     tags=["dashboard"],
 )
 def get_scan_history(
@@ -407,6 +430,7 @@ def get_scan_history(
 @router.get(
     "/api/v1/stats/top-flagged-domains",
     response_model=TopFlaggedDomainsResponse,
+    dependencies=[Depends(enforce_rate_limit), Depends(require_admin_auth)],
     tags=["dashboard"],
 )
 def get_top_flagged_domains(
@@ -451,6 +475,7 @@ def get_top_flagged_domains(
     "/api/v1/reports",
     response_model=FalsePositiveReportResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(enforce_rate_limit), Depends(require_scan_auth)],
     tags=["reports"],
 )
 def create_false_positive_report(
@@ -510,6 +535,7 @@ def create_false_positive_report(
 @router.get(
     "/api/v1/reports",
     response_model=FalsePositiveReportsResponse,
+    dependencies=[Depends(enforce_rate_limit), Depends(require_admin_auth)],
     tags=["reports"],
 )
 def get_false_positive_reports(
@@ -542,6 +568,7 @@ def get_false_positive_reports(
 @router.patch(
     "/api/v1/reports/{report_id}",
     response_model=FalsePositiveReportResponse,
+    dependencies=[Depends(enforce_rate_limit), Depends(require_admin_auth)],
     tags=["reports"],
 )
 def update_false_positive_report(
@@ -592,6 +619,7 @@ def update_false_positive_report(
 @router.get(
     "/api/v1/model/info",
     response_model=ModelInfoResponse,
+    dependencies=[Depends(enforce_rate_limit), Depends(require_admin_auth)],
     tags=["dashboard"],
 )
 def get_model_info(
@@ -633,6 +661,7 @@ def get_model_info(
 @router.get(
     "/api/v1/lists",
     response_model=ListEntriesResponse,
+    dependencies=[Depends(enforce_rate_limit), Depends(require_admin_auth)],
     tags=["lists"],
 )
 def get_list_entries(
@@ -656,6 +685,7 @@ def get_list_entries(
     "/api/v1/lists",
     response_model=ListEntryResponse,
     status_code=status.HTTP_201_CREATED,
+    dependencies=[Depends(enforce_rate_limit), Depends(require_admin_auth)],
     tags=["lists"],
 )
 def add_list_entry(
@@ -697,6 +727,7 @@ def add_list_entry(
 @router.delete(
     "/api/v1/lists/{entry_id}",
     response_model=ListDeleteResponse,
+    dependencies=[Depends(enforce_rate_limit), Depends(require_admin_auth)],
     tags=["lists"],
 )
 def delete_list_entry(

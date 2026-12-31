@@ -6,6 +6,12 @@
 export const DEFAULT_API_BASE_URL = "http://127.0.0.1:8000";
 export const REQUEST_TIMEOUT_MS = 5000;
 
+export const STORAGE_KEYS = Object.freeze({
+  apiBaseUrl: "phishguard_api_base_url",
+  apiKey: "phishguard_api_key",
+  linkProtectionEnabled: "phishguard_link_protection_enabled",
+});
+
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
 const VALID_VERDICTS = new Set(["legitimate", "suspicious", "phishing"]);
 
@@ -39,6 +45,29 @@ export function normalizeApiBaseUrl(rawUrl) {
     throw new Error("Remote API URLs must use https:// (http:// is only allowed for localhost).");
   }
   return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
+}
+
+/**
+ * Build authentication headers for PhishGuard API requests when an API key is configured.
+ */
+export function buildAuthHeaders(apiKey) {
+  const trimmed = typeof apiKey === "string" ? apiKey.trim() : "";
+  return trimmed ? { "X-API-Key": trimmed } : {};
+}
+
+/**
+ * Return a Chrome optional host-permission pattern (scheme://host/* without port)
+ * when extra host permission is needed beyond manifest.json host_permissions.
+ * Loopback HTTP origins (e.g. http://127.0.0.1:8001 or http://localhost:8001) are
+ * already covered across all ports by manifest host_permissions.
+ */
+export function getOptionalHostPermissionPattern(normalizedApiUrl) {
+  const parsed = new URL(normalizedApiUrl);
+  const host = parsed.hostname.toLowerCase();
+  if (parsed.protocol === "http:" && LOOPBACK_HOSTS.has(host)) {
+    return null;
+  }
+  return `${parsed.protocol}//${host}/*`;
 }
 
 /**
@@ -82,12 +111,16 @@ export async function fetchJsonWithTimeout(
   const timer = setTimeout(() => controller.abort(), timeoutMs);
 
   try {
+    const extraHeaders =
+      options.headers instanceof Headers
+        ? Object.fromEntries(options.headers.entries())
+        : { ...(options.headers || {}) };
     const response = await fetchImpl(url, {
       ...options,
       signal: controller.signal,
       headers: {
         "Content-Type": "application/json",
-        ...(options.headers || {}),
+        ...extraHeaders,
       },
     });
 

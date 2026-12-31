@@ -6,8 +6,11 @@ import vm from "node:vm";
 
 import {
   DEFAULT_API_BASE_URL,
+  STORAGE_KEYS,
+  buildAuthHeaders,
   buildWarningPageUrl,
   fetchJsonWithTimeout,
+  getOptionalHostPermissionPattern,
   isInspectableHttpUrl,
   normalizeApiBaseUrl,
   validateCheckResponse,
@@ -15,9 +18,24 @@ import {
 
 test("shared.js validates and normalizes API URLs and inspectable HTTP(S) links", () => {
   assert.equal(DEFAULT_API_BASE_URL, "http://127.0.0.1:8000");
+  assert.deepEqual(STORAGE_KEYS, {
+    apiBaseUrl: "phishguard_api_base_url",
+    apiKey: "phishguard_api_key",
+    linkProtectionEnabled: "phishguard_link_protection_enabled",
+  });
   assert.equal(normalizeApiBaseUrl("http://127.0.0.1:8000/"), "http://127.0.0.1:8000");
+  assert.equal(normalizeApiBaseUrl("http://127.0.0.1:8001/"), "http://127.0.0.1:8001");
   assert.equal(normalizeApiBaseUrl("http://localhost:8000/"), "http://localhost:8000");
   assert.equal(normalizeApiBaseUrl("https://api.example.com/pg///"), "https://api.example.com/pg");
+  assert.equal(getOptionalHostPermissionPattern("http://127.0.0.1:8001"), null);
+  assert.equal(getOptionalHostPermissionPattern("http://localhost:8001"), null);
+  assert.equal(
+    getOptionalHostPermissionPattern("https://api.example.com:8443/pg"),
+    "https://api.example.com/*"
+  );
+  assert.deepEqual(buildAuthHeaders("  my-scan-key  "), { "X-API-Key": "my-scan-key" });
+  assert.deepEqual(buildAuthHeaders("   "), {});
+  assert.deepEqual(buildAuthHeaders(undefined), {});
   assert.throws(() => normalizeApiBaseUrl("http://remote-server.example.com:8000"));
   assert.throws(() => normalizeApiBaseUrl("https://user:pass@api.example.com"));
   assert.throws(() => normalizeApiBaseUrl("ftp://example.com"));
@@ -218,6 +236,211 @@ test("background.js message handler blocks phishing clicks, allows legitimate cl
   });
   assert.equal(badPayloadResp.ok, false);
   assert.match(badPayloadResp.error, /incomplete verdict payload/i);
+
+  // 5. Configured API key is forwarded as X-API-Key header for clicks, manual checks, and reports
+  const seenRequests = [];
+  globalThis.chrome.storage.local.get = async () => ({
+    [STORAGE_KEYS.apiBaseUrl]: "http://127.0.0.1:8001",
+    [STORAGE_KEYS.apiKey]: "  ext-test-key  ",
+  });
+  nextFetchImpl = async (url, opts) => {
+    seenRequests.push({ url, headers: opts.headers });
+    return {
+      ok: true,
+      status: 200,
+      json: async () => ({
+        id: 11,
+        scan_id: 3,
+        url: "https://github.com/",
+        normalized_url: "https://github.com/",
+        verdict: "legitimate",
+        risk_score: 0.03,
+      }),
+    };
+  };
+  const authedResp = await dispatch({
+    type: "PHISHGUARD_CHECK_LINK",
+    url: "https://github.com/",
+    openInNewTab: false,
+  });
+  assert.equal(authedResp.ok, true);
+  assert.equal(seenRequests[0].url, "http://127.0.0.1:8001/api/v1/check");
+  assert.equal(seenRequests[0].headers["X-API-Key"], "ext-test-key");
+
+  const manualResp = await dispatch({
+    type: "PHISHGUARD_MANUAL_CHECK",
+    url: "https://github.com/",
+  });
+  assert.equal(manualResp.ok, true);
+  assert.equal(seenRequests[1].url, "http://127.0.0.1:8001/api/v1/check");
+  assert.equal(seenRequests[1].headers["X-API-Key"], "ext-test-key");
+
+  const fpResp = await dispatch({
+    type: "PHISHGUARD_REPORT_FP",
+    payload: { url: "https://github.com/", reason: "Official repo host" },
+  });
+  assert.equal(fpResp.ok, true);
+  assert.equal(seenRequests[2].url, "http://127.0.0.1:8001/api/v1/reports");
+  assert.equal(seenRequests[2].headers["X-API-Key"], "ext-test-key");
+});
+
+test("popup.js saves API key for loopback port 8001 without invalid permissions.request and background.js sends X-API-Key", async () => {
+  const storageState = {};
+  const elements = new Map();
+  let bgListener = null;
+  let permissionRequestCalls = 0;
+  const fetchCalls = [];
+
+  function makeElement(id) {
+    const listeners = {};
+    const classes = new Set();
+    return {
+      id,
+      value: "",
+      textContent: "",
+      checked: true,
+      disabled: false,
+      style: {},
+      className: "",
+      innerHTML: "",
+      classList: {
+        add: (...names) => names.forEach((n) => classes.add(n)),
+        remove: (...names) => names.forEach((n) => classes.delete(n)),
+        toggle: (name) => (classes.has(name) ? classes.delete(name) : classes.add(name)),
+        contains: (name) => classes.has(name),
+      },
+      addEventListener: (type, fn) => {
+        listeners[type] = listeners[type] || [];
+        listeners[type].push(fn);
+      },
+      trigger: async (type, event = {}) => {
+        for (const fn of listeners[type] || []) {
+          await fn(event);
+        }
+      },
+      appendChild: () => {},
+    };
+  }
+
+  globalThis.document = {
+    getElementById: (id) => {
+      if (!elements.has(id)) {
+        elements.set(id, makeElement(id));
+      }
+      return elements.get(id);
+    },
+    createElement: (tag) => makeElement(tag),
+  };
+
+  globalThis.chrome = {
+    storage: {
+      local: {
+        get: async (keys) => {
+          const out = {};
+          for (const k of keys) {
+            if (Object.prototype.hasOwnProperty.call(storageState, k)) {
+              out[k] = storageState[k];
+            }
+          }
+          return out;
+        },
+        set: async (entries) => {
+          Object.assign(storageState, entries);
+        },
+      },
+    },
+    permissions: {
+      contains: async () => false,
+      request: async () => {
+        permissionRequestCalls += 1;
+        throw new Error("Should not call permissions.request for loopback port URLs");
+      },
+    },
+    tabs: {
+      query: async () => [{ url: "https://www.python.org/" }],
+      update: async () => {},
+      create: async () => {},
+    },
+    runtime: {
+      getURL: (p) => `chrome-extension://test-id/${p}`,
+      onMessage: {
+        addListener: (fn) => {
+          bgListener = fn;
+        },
+      },
+      sendMessage: (msg) =>
+        new Promise((resolve) => {
+          bgListener(msg, { tab: { id: 1 } }, resolve);
+        }),
+    },
+  };
+
+  globalThis.fetch = async (url, opts = {}) => {
+    fetchCalls.push({ url, method: opts.method, headers: opts.headers || {} });
+    if (url.endsWith("/health")) {
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({ status: "ok", model_version: "gb-day2-v2.0.0" }),
+      };
+    }
+    if (url.endsWith("/api/v1/check")) {
+      const apiKey = opts.headers && opts.headers["X-API-Key"];
+      if (!apiKey) {
+        return {
+          ok: false,
+          status: 401,
+          json: async () => ({ detail: "Missing API key. Supply X-API-Key header." }),
+        };
+      }
+      return {
+        ok: true,
+        status: 200,
+        json: async () => ({
+          scan_id: 99,
+          url: "https://www.python.org/",
+          normalized_url: "https://www.python.org/",
+          verdict: "legitimate",
+          risk_score: 0.12,
+          model_version: "gb-day2-v2.0.0",
+          decision_source: "ml_model",
+          reasons: [],
+        }),
+      };
+    }
+    throw new Error(`Unexpected URL ${url}`);
+  };
+
+  await import(`../extension/background.js?t=${Date.now() + 2}`);
+  await import(`../extension/popup.js?t=${Date.now() + 2}`);
+  await new Promise((r) => setTimeout(r, 0));
+
+  const apiUrlInput = elements.get("api-url-input");
+  const apiKeyInput = elements.get("api-key-input");
+  const saveBtn = elements.get("save-settings-btn");
+  const settingsMsg = elements.get("settings-msg");
+  const checkBtn = elements.get("check-btn");
+  const errorBox = elements.get("error-box");
+  const verdictBadge = elements.get("verdict-badge");
+
+  apiUrlInput.value = "http://127.0.0.1:8001";
+  apiKeyInput.value = "  pg-local-secret-key  ";
+  await saveBtn.trigger("click");
+
+  assert.equal(permissionRequestCalls, 0);
+  assert.equal(storageState[STORAGE_KEYS.apiBaseUrl], "http://127.0.0.1:8001");
+  assert.equal(storageState[STORAGE_KEYS.apiKey], "pg-local-secret-key");
+  assert.equal(settingsMsg.textContent, "Saved API settings and key.");
+  assert.equal(settingsMsg.textContent.includes("pg-local-secret-key"), false);
+
+  await checkBtn.trigger("click");
+  await new Promise((r) => setTimeout(r, 0));
+
+  const checkCall = fetchCalls.find((c) => c.url === "http://127.0.0.1:8001/api/v1/check");
+  assert.ok(checkCall);
+  assert.equal(checkCall.headers["X-API-Key"], "pg-local-secret-key");
+  assert.equal(errorBox.textContent, "");
+  assert.equal(verdictBadge.textContent, "LEGITIMATE");
 });
 
 test("background.js opens new tab when protection is paused on Ctrl+click/middle-click", async () => {

@@ -10,11 +10,14 @@ import {
   ShieldAlert,
 } from "lucide-react";
 import {
+  ApiError,
   createListEntry,
   DEFAULT_API_BASE,
   fetchHealth,
   fetchModelInfo,
   fetchOverviewStats,
+  getStoredAdminApiKey,
+  setStoredAdminApiKey,
   validateApiBaseUrl,
 } from "./api";
 import { ListsSection } from "./components/ListsSection";
@@ -35,9 +38,11 @@ type TabId = "overview" | "history" | "domains" | "lists" | "reports" | "model";
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("overview");
   const [apiBaseUrl, setApiBaseUrl] = useState<string>(
-    () => localStorage.getItem("phishguard_dashboard_api") || DEFAULT_API_BASE
+    () => localStorage.getItem("phishguard_dashboard_api") ?? DEFAULT_API_BASE
   );
   const [apiDraft, setApiDraft] = useState(apiBaseUrl);
+  const [adminKeyDraft, setAdminKeyDraft] = useState(() => getStoredAdminApiKey());
+  const [authRequired, setAuthRequired] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -58,20 +63,29 @@ export function App() {
     let active = true;
     setLoading(true);
     setGlobalError(null);
+    setAuthRequired(false);
 
-    Promise.all([
-      fetchHealth(apiBaseUrl),
-      fetchOverviewStats(apiBaseUrl),
-      fetchModelInfo(apiBaseUrl),
-    ])
-      .then(([h, ov, mi]) => {
+    fetchHealth(apiBaseUrl)
+      .then(async (h) => {
         if (!active) return;
         setHealth(h);
+        const [ov, mi] = await Promise.all([
+          fetchOverviewStats(apiBaseUrl),
+          fetchModelInfo(apiBaseUrl),
+        ]);
+        if (!active) return;
         setOverview(ov);
         setModelInfo(mi);
       })
       .catch((err) => {
         if (!active) return;
+        if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
+          setAuthRequired(true);
+          setOverview(null);
+          setModelInfo(null);
+          setGlobalError(`Authentication required: ${err.message}`);
+          return;
+        }
         setHealth(null);
         setGlobalError(
           err instanceof Error
@@ -100,6 +114,15 @@ export function App() {
     } catch (err) {
       setGlobalError(err instanceof Error ? err.message : "Invalid API URL.");
     }
+  }
+
+  function handleApplyAdminKey(e: React.FormEvent) {
+    e.preventDefault();
+    setBannerMsg(null);
+    setGlobalError(null);
+    setStoredAdminApiKey(adminKeyDraft);
+    setAuthRequired(false);
+    triggerRefresh();
   }
 
   async function handleQuickListRule(listType: "allow" | "block", scan: ScanHistoryItem) {
@@ -214,11 +237,26 @@ export function App() {
                 aria-label="Backend API URL"
                 className="api-input"
                 type="text"
+                placeholder="http://127.0.0.1:8000 (or blank for proxy)"
                 value={apiDraft}
                 onChange={(e) => setApiDraft(e.target.value)}
               />
               <button type="submit" className="btn">
                 Connect
+              </button>
+            </form>
+            <form onSubmit={handleApplyAdminKey} style={{ display: "flex", gap: 8 }}>
+              <input
+                aria-label="Admin API Key"
+                className="api-input"
+                style={{ width: 185 }}
+                type="password"
+                placeholder="Admin API Key"
+                value={adminKeyDraft}
+                onChange={(e) => setAdminKeyDraft(e.target.value)}
+              />
+              <button type="submit" className="btn btn-primary">
+                Unlock
               </button>
             </form>
             <button type="button" className="btn" onClick={triggerRefresh}>
@@ -230,6 +268,13 @@ export function App() {
 
         <main className="content">
           {globalError && <div className="alert-error">{globalError}</div>}
+          {authRequired && (
+            <div className="alert-info">
+              Enter your configured <code>PHISHGUARD_ADMIN_API_KEY</code> in the top bar and click{" "}
+              <strong>Unlock</strong>. The key is stored only in browser <code>sessionStorage</code>{" "}
+              for this tab session.
+            </div>
+          )}
           {bannerMsg && <div className="alert-info">{bannerMsg}</div>}
 
           {activeTab === "overview" && (

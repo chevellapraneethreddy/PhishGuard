@@ -9,12 +9,13 @@ from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 
 class HealthResponse(BaseModel):
-    """Response payload for GET /health."""
+    """Response payload for GET /health and GET /ready."""
 
     status: str
     model_loaded: bool
     model_version: str | None
     database_ok: bool
+    auth_enabled: bool = False
 
 
 class URLCheckRequest(BaseModel):

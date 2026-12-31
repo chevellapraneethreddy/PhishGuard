@@ -6,6 +6,7 @@ export interface HealthResponse {
   model_loaded: boolean;
   model_version: string | null;
   database_ok: boolean;
+  auth_enabled?: boolean;
 }
 
 export interface URLCheckResponse {

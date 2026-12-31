@@ -13,15 +13,39 @@ import type {
   Verdict,
 } from "./types";
 
-export const DEFAULT_API_BASE =
-  (import.meta.env.VITE_API_BASE_URL as string | undefined) || "http://127.0.0.1:8000";
+export const DEFAULT_API_BASE: string =
+  import.meta.env.VITE_API_BASE_URL !== undefined
+    ? String(import.meta.env.VITE_API_BASE_URL)
+    : "http://127.0.0.1:8000";
 
+const SESSION_API_KEY_STORAGE = "phishguard_admin_api_key";
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
+
+export class ApiError extends Error {
+  status: number;
+  constructor(message: string, status: number) {
+    super(message);
+    this.status = status;
+  }
+}
+
+export function getStoredAdminApiKey(): string {
+  return sessionStorage.getItem(SESSION_API_KEY_STORAGE) || "";
+}
+
+export function setStoredAdminApiKey(key: string): void {
+  const trimmed = key.trim();
+  if (trimmed) {
+    sessionStorage.setItem(SESSION_API_KEY_STORAGE, trimmed);
+  } else {
+    sessionStorage.removeItem(SESSION_API_KEY_STORAGE);
+  }
+}
 
 export function validateApiBaseUrl(rawUrl: string): string {
   const trimmed = rawUrl.trim();
-  if (!trimmed) {
-    throw new Error("API URL cannot be empty.");
+  if (!trimmed || trimmed === "/") {
+    return "";
   }
   let parsed: URL;
   try {
@@ -43,19 +67,25 @@ export function validateApiBaseUrl(rawUrl: string): string {
 
 async function requestJson<T>(baseUrl: string, path: string, init?: RequestInit): Promise<T> {
   const cleanBase = validateApiBaseUrl(baseUrl);
+  const apiKey = getStoredAdminApiKey();
+  const headers: Record<string, string> = {
+    "Content-Type": "application/json",
+    ...(init?.headers as Record<string, string> | undefined),
+  };
+  if (apiKey) {
+    headers["X-API-Key"] = apiKey;
+  }
+
   const resp = await fetch(`${cleanBase}${path}`, {
     ...init,
-    headers: {
-      "Content-Type": "application/json",
-      ...(init?.headers || {}),
-    },
+    headers,
   });
 
   const data = await resp.json().catch(() => null);
   if (!resp.ok) {
     const detail =
       data && typeof data.detail === "string" ? data.detail : `Request failed (${resp.status})`;
-    throw new Error(detail);
+    throw new ApiError(detail, resp.status);
   }
   if (data === null || typeof data !== "object") {
     throw new Error("Server returned an invalid non-JSON response.");

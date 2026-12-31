@@ -1,13 +1,10 @@
 import {
   DEFAULT_API_BASE_URL,
+  STORAGE_KEYS,
+  getOptionalHostPermissionPattern,
   isInspectableHttpUrl,
   normalizeApiBaseUrl,
 } from "./shared.js";
-
-const STORAGE_KEYS = {
-  apiBaseUrl: "phishguard_api_base_url",
-  linkProtectionEnabled: "phishguard_link_protection_enabled",
-};
 
 const urlInput = document.getElementById("url-input");
 const checkBtn = document.getElementById("check-btn");
@@ -30,6 +27,7 @@ const fpForm = document.getElementById("fp-form");
 const fpReason = document.getElementById("fp-reason");
 const fpStatus = document.getElementById("fp-status");
 const apiUrlInput = document.getElementById("api-url-input");
+const apiKeyInput = document.getElementById("api-key-input");
 const saveSettingsBtn = document.getElementById("save-settings-btn");
 const linkGuardToggle = document.getElementById("link-guard-toggle");
 const settingsMsg = document.getElementById("settings-msg");
@@ -148,9 +146,11 @@ async function loadCurrentTabUrl() {
 async function loadSettings() {
   const stored = await chrome.storage.local.get([
     STORAGE_KEYS.apiBaseUrl,
+    STORAGE_KEYS.apiKey,
     STORAGE_KEYS.linkProtectionEnabled,
   ]);
   apiUrlInput.value = stored[STORAGE_KEYS.apiBaseUrl] || DEFAULT_API_BASE_URL;
+  apiKeyInput.value = stored[STORAGE_KEYS.apiKey] || "";
   const enabled =
     stored[STORAGE_KEYS.linkProtectionEnabled] !== undefined
       ? Boolean(stored[STORAGE_KEYS.linkProtectionEnabled])
@@ -205,28 +205,49 @@ fpForm.addEventListener("submit", async (event) => {
   }
 });
 
-saveSettingsBtn.addEventListener("click", async () => {
+async function saveSettings() {
   settingsMsg.textContent = "";
+  settingsMsg.style.color = "";
   try {
     const normalized = normalizeApiBaseUrl(apiUrlInput.value);
-    const originPattern = `${new URL(normalized).origin}/*`;
-    if (
-      !originPattern.startsWith("http://127.0.0.1/") &&
-      !originPattern.startsWith("http://localhost/") &&
-      chrome.permissions &&
-      chrome.permissions.request
-    ) {
-      const granted = await chrome.permissions.request({ origins: [originPattern] });
-      if (!granted) {
-        throw new Error("Host permission was not granted for that API origin.");
+    const originPattern = getOptionalHostPermissionPattern(normalized);
+    if (originPattern && chrome.permissions) {
+      const alreadyGranted = chrome.permissions.contains
+        ? await chrome.permissions.contains({ origins: [originPattern] })
+        : false;
+      if (!alreadyGranted && chrome.permissions.request) {
+        const granted = await chrome.permissions.request({ origins: [originPattern] });
+        if (!granted) {
+          throw new Error("Host permission was not granted for that API origin.");
+        }
       }
     }
-    await chrome.storage.local.set({ [STORAGE_KEYS.apiBaseUrl]: normalized });
+    const trimmedApiKey = apiKeyInput.value.trim();
+    await chrome.storage.local.set({
+      [STORAGE_KEYS.apiBaseUrl]: normalized,
+      [STORAGE_KEYS.apiKey]: trimmedApiKey,
+    });
     apiUrlInput.value = normalized;
-    settingsMsg.textContent = "Saved API URL.";
+    apiKeyInput.value = trimmedApiKey;
+    settingsMsg.textContent = trimmedApiKey
+      ? "Saved API settings and key."
+      : "Saved API settings (no API key set).";
     await refreshHealth();
   } catch (err) {
+    settingsMsg.style.color = "#f87171";
     settingsMsg.textContent = err instanceof Error ? err.message : "Invalid API URL.";
+  }
+}
+
+saveSettingsBtn.addEventListener("click", saveSettings);
+apiUrlInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    saveSettings();
+  }
+});
+apiKeyInput.addEventListener("keydown", (event) => {
+  if (event.key === "Enter") {
+    saveSettings();
   }
 });
 

@@ -31,3 +31,12 @@ datasets/processed/*.csv
 # Frontend
 frontend/node_modules/
 frontend/dist/
+*.tsbuildinfo
+
+# Logs & temporary files
+*.log
+*.tmp
+
+# Retraining candidate & archive artifacts
+models/candidates/
+models/archive/

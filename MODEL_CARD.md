@@ -23,14 +23,14 @@
 
 ### Top Learned Feature Importances (`gb-day2-v2.0.0`)
 
-1. `hostname_entropy` (`0.2799`)
-2. `suspicious_keyword_count` (`0.0993`)
-3. `hostname_length` (`0.0918`)
-4. `path_length` (`0.0813`)
-5. `hyphen_count` (`0.0629`)
-6. `digit_count` (`0.0496`)
-7. `has_suspicious_tld` (`0.0439`)
-8. `subdomain_count` (`0.0378`)
+1. `hostname_entropy` (`0.2803`)
+2. `suspicious_keyword_count` (`0.1017`)
+3. `hostname_length` (`0.0933`)
+4. `path_length` (`0.0843`)
+5. `hyphen_count` (`0.0662`)
+6. `digit_count` (`0.0458`)
+7. `has_suspicious_tld` (`0.0441`)
+8. `subdomain_count` (`0.0383`)
 
 ## Evaluation Results
 
@@ -38,10 +38,10 @@ During Day 2 development, all feature engineering and hyperparameter selection u
 
 ### 5-Fold Group Cross-Validation (Training Split Only)
 
-- **Accuracy:** `0.8944`
-- **Precision:** `0.8697`
-- **Recall:** `0.9282`
-- **F1 Score:** `0.8979` (`± 0.0030`)
+- **Accuracy:** `0.8929`
+- **Precision:** `0.8702`
+- **Recall:** `0.9238`
+- **F1 Score:** `0.8961` (`± 0.0110`)
 - **ROC-AUC:** `0.9636`
 
 ### Before-and-After Held-Out Test Comparison (`4,000` Untouched Samples)
@@ -54,6 +54,15 @@ During Day 2 development, all feature engineering and hyperparameter selection u
 | F1 Score | `0.8347` | `0.9239` | `+0.0892` |
 | ROC-AUC | `0.9244` | `0.9758` | `+0.0514` |
 | Confusion Matrix `[[TN, FP], [FN, TP]]` | `[[1684, 316], [341, 1659]]` | `[[1851, 149], [155, 1845]]` | `-167 FP`, `-186 FN` |
+
+## Retraining & Promotion Governance (Day 4)
+
+- **Active Production Model:** Remains `gb-day2-v2.0.0` (no automatic retraining has replaced the production artifact; metrics above are unchanged).
+- **Safe Retraining CLI (`python -m backend.app.ml.retrain`):**
+  - Incorporates only administrator-confirmed false positives (`false_positive_reports.status == "resolved_allowlisted"`); pending, reviewed, and dismissed reports are ignored.
+  - Excludes any feedback domain overlapping the held-out `test.csv` domain groups to prevent leakage.
+  - Saves candidate artifacts separately in `models/candidates/<version>/` and compares held-out F1 and ROC-AUC against the active production model.
+  - Promotion (`--promote <version> --approve`) requires explicit operator approval and blocks any candidate whose held-out F1 is lower than the active model.
 
 ## Known Limitations
 

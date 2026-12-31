@@ -1,0 +1,60 @@
+services:
+  backend:
+    build:
+      context: .
+      dockerfile: Dockerfile.backend
+    container_name: phishguard-backend
+    restart: unless-stopped
+    ports:
+      - "${PHISHGUARD_BACKEND_PORT:-8001}:8000"
+    environment:
+      PHISHGUARD_DATABASE_URL: sqlite:////app/data/phishguard.db
+      PHISHGUARD_MODEL_PATH: /app/models/phishing_rf_v1.joblib
+      PHISHGUARD_MODEL_CONFIG_PATH: /app/models/model_config.json
+      PHISHGUARD_AUTH_ENABLED: "${PHISHGUARD_AUTH_ENABLED:-true}"
+      PHISHGUARD_API_KEY: "${PHISHGUARD_API_KEY:-}"
+      PHISHGUARD_ADMIN_API_KEY: "${PHISHGUARD_ADMIN_API_KEY:-}"
+      PHISHGUARD_RATE_LIMIT_ENABLED: "${PHISHGUARD_RATE_LIMIT_ENABLED:-true}"
+      PHISHGUARD_RATE_LIMIT_REQUESTS: "${PHISHGUARD_RATE_LIMIT_REQUESTS:-60}"
+      PHISHGUARD_RATE_LIMIT_WINDOW_SECONDS: "${PHISHGUARD_RATE_LIMIT_WINDOW_SECONDS:-60}"
+      PHISHGUARD_CACHE_TTL_SECONDS: "${PHISHGUARD_CACHE_TTL_SECONDS:-300}"
+      PHISHGUARD_CACHE_MAX_SIZE: "${PHISHGUARD_CACHE_MAX_SIZE:-2048}"
+      PHISHGUARD_CORS_ORIGINS: "${PHISHGUARD_CORS_ORIGINS:-http://localhost:8081,http://127.0.0.1:8081,http://localhost:5173,http://127.0.0.1:5173}"
+      PHISHGUARD_LOG_LEVEL: "${PHISHGUARD_LOG_LEVEL:-INFO}"
+    volumes:
+      - phishguard_data:/app/data
+    healthcheck:
+      test:
+        [
+          "CMD",
+          "python",
+          "-c",
+          "import urllib.request; urllib.request.urlopen('http://127.0.0.1:8000/ready', timeout=3)",
+        ]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 15s
+
+  frontend:
+    build:
+      context: ./frontend
+      dockerfile: Dockerfile
+      args:
+        VITE_API_BASE_URL: ""
+    container_name: phishguard-dashboard
+    restart: unless-stopped
+    ports:
+      - "${PHISHGUARD_FRONTEND_PORT:-8081}:80"
+    depends_on:
+      backend:
+        condition: service_healthy
+    healthcheck:
+      test: ["CMD-SHELL", "wget -qO- http://127.0.0.1/health >/dev/null 2>&1 || exit 1"]
+      interval: 20s
+      timeout: 5s
+      retries: 3
+      start_period: 10s
+
+volumes:
+  phishguard_data:

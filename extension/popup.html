@@ -83,6 +83,13 @@
           <input id="api-url-input" type="text" placeholder="http://127.0.0.1:8000" />
           <button id="save-settings-btn" type="button" class="btn-secondary">Save</button>
         </div>
+        <label for="api-key-input" class="label">API Key (if server auth enabled)</label>
+        <input
+          id="api-key-input"
+          type="password"
+          placeholder="Optional X-API-Key"
+          autocomplete="off"
+        />
         <label class="checkbox-row">
           <input id="link-guard-toggle" type="checkbox" checked />
           <span>Intercept clicked HTTP/HTTPS links before navigation</span>

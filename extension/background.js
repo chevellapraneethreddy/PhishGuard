@@ -1,6 +1,8 @@
 import {
   DEFAULT_API_BASE_URL,
   REQUEST_TIMEOUT_MS,
+  STORAGE_KEYS,
+  buildAuthHeaders,
   buildWarningPageUrl,
   fetchJsonWithTimeout,
   isInspectableHttpUrl,
@@ -8,14 +10,10 @@ import {
   validateCheckResponse,
 } from "./shared.js";
 
-const STORAGE_KEYS = {
-  apiBaseUrl: "phishguard_api_base_url",
-  linkProtectionEnabled: "phishguard_link_protection_enabled",
-};
-
 async function getSettings() {
   const stored = await chrome.storage.local.get([
     STORAGE_KEYS.apiBaseUrl,
+    STORAGE_KEYS.apiKey,
     STORAGE_KEYS.linkProtectionEnabled,
   ]);
   let apiBaseUrl = DEFAULT_API_BASE_URL;
@@ -26,22 +24,28 @@ async function getSettings() {
       apiBaseUrl = DEFAULT_API_BASE_URL;
     }
   }
+  const apiKey =
+    typeof stored[STORAGE_KEYS.apiKey] === "string"
+      ? stored[STORAGE_KEYS.apiKey].trim()
+      : "";
   const linkProtectionEnabled =
     stored[STORAGE_KEYS.linkProtectionEnabled] !== undefined
       ? Boolean(stored[STORAGE_KEYS.linkProtectionEnabled])
       : true;
-  return { apiBaseUrl, linkProtectionEnabled };
+  return { apiBaseUrl, apiKey, linkProtectionEnabled };
 }
 
 async function checkUrlWithBackend(url) {
   if (!isInspectableHttpUrl(url)) {
     throw new Error("Only http:// and https:// URLs can be checked.");
   }
-  const { apiBaseUrl } = await getSettings();
+  const { apiBaseUrl, apiKey } = await getSettings();
+  const headers = buildAuthHeaders(apiKey);
   const payload = await fetchJsonWithTimeout(
     `${apiBaseUrl}/api/v1/check`,
     {
       method: "POST",
+      headers,
       body: JSON.stringify({ url }),
     },
     REQUEST_TIMEOUT_MS
@@ -55,11 +59,13 @@ async function checkBackendHealth() {
 }
 
 async function submitFalsePositiveReport(payload) {
-  const { apiBaseUrl } = await getSettings();
+  const { apiBaseUrl, apiKey } = await getSettings();
+  const headers = buildAuthHeaders(apiKey);
   return fetchJsonWithTimeout(
     `${apiBaseUrl}/api/v1/reports`,
     {
       method: "POST",
+      headers,
       body: JSON.stringify(payload),
     },
     REQUEST_TIMEOUT_MS
