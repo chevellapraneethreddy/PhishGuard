@@ -12,7 +12,12 @@ import pytest
 from backend.app.config import MODELS_DIR, PROCESSED_DATASETS_DIR
 from backend.app.database.db import create_db_engine, create_session_factory, init_db
 from backend.app.database.models import FalsePositiveReport
-from backend.app.ml.retrain import RetrainingError, promote_candidate, retrain_candidate
+from backend.app.ml.retrain import (
+    RetrainingError,
+    promote_candidate,
+    retrain_candidate,
+    validate_candidate_version,
+)
 
 
 def _copy_small_splits(dest_processed: Path) -> tuple[str, str]:
@@ -172,3 +177,42 @@ def test_promotion_requires_approval_and_blocks_regressing_candidate(
     new_active_cfg = json.loads((models_dir / "model_config.json").read_text(encoding="utf-8"))
     assert new_active_cfg["model_version"] == "gb-cand-gate"
     assert report.candidate_metrics["test_samples"] == 80
+
+
+@pytest.mark.parametrize(
+    "bad_version",
+    [
+        "",
+        "   ",
+        ".",
+        "..",
+        "../escape",
+        "..\\escape",
+        "dir/sub",
+        "dir\\sub",
+        "v1..2",
+        "invalid name",
+        "bad@version",
+        "-leading-dash",
+    ],
+)
+def test_candidate_version_rejects_path_traversal_and_invalid_chars(
+    tmp_path: Path, bad_version: str
+) -> None:
+    """Candidate version validation blocks path traversal, separators, and unsafe characters."""
+    with pytest.raises(RetrainingError):
+        validate_candidate_version(bad_version)
+
+    with pytest.raises(RetrainingError):
+        retrain_candidate(
+            candidate_version=bad_version,
+            processed_dir=tmp_path / "processed",
+            models_dir=tmp_path / "models",
+        )
+
+    with pytest.raises(RetrainingError):
+        promote_candidate(
+            candidate_version=bad_version,
+            approved=True,
+            models_dir=tmp_path / "models",
+        )

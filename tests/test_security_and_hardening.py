@@ -216,3 +216,115 @@ def test_database_persistence_across_app_restarts(temp_db_url: str) -> None:
 
         scans = client_two.get("/api/v1/scans", headers=headers).json()
         assert scans["items"][0]["hostname"] == "paypa1-secure.example.com"
+
+
+def test_spoofed_x_forwarded_for_ignored_from_untrusted_client(temp_db_url: str) -> None:
+    """Direct clients cannot bypass rate limits by forging X-Forwarded-For."""
+    from types import SimpleNamespace
+    from backend.app.security import get_client_ip
+
+    fake_req = SimpleNamespace(
+        client=SimpleNamespace(host="198.51.100.77"),
+        headers={"X-Forwarded-For": "203.0.113.1"},
+        app=SimpleNamespace(state=SimpleNamespace(settings=Settings(trusted_proxies=()))),
+    )
+    assert get_client_ip(fake_req) == "198.51.100.77"  # type: ignore[arg-type]
+
+    with _auth_client(
+        temp_db_url, rate_limit_enabled=True, rate_limit_requests=2
+    ) as client:
+        for i in range(2):
+            resp = client.post(
+                "/api/v1/check",
+                json={"url": "https://github.com/"},
+                headers={"X-API-Key": SCAN_KEY, "X-Forwarded-For": f"198.51.100.{i + 10}"},
+            )
+            assert resp.status_code == 200
+
+        blocked = client.post(
+            "/api/v1/check",
+            json={"url": "https://github.com/"},
+            headers={"X-API-Key": SCAN_KEY, "X-Forwarded-For": "198.51.100.99"},
+        )
+        assert blocked.status_code == 429
+
+
+def test_trusted_proxy_resolves_rightmost_untrusted_client_ip() -> None:
+    """Trusted proxies resolve rightmost non-proxy X-Forwarded-For IP, ignoring caller left spoofs."""
+    from types import SimpleNamespace
+    from backend.app.security import get_client_ip
+
+    proxy_settings = Settings(trusted_proxies=("172.19.0.0/16", "10.0.0.2"))
+
+    # Attacker forged leftmost 1.2.3.4; proxy 172.19.0.3 saw real peer 203.0.113.9 behind 10.0.0.2
+    req = SimpleNamespace(
+        client=SimpleNamespace(host="172.19.0.3"),
+        headers={"X-Forwarded-For": "1.2.3.4, 203.0.113.9, 10.0.0.2"},
+        app=SimpleNamespace(state=SimpleNamespace(settings=proxy_settings)),
+    )
+    assert get_client_ip(req) == "203.0.113.9"  # type: ignore[arg-type]
+
+    # Docker host gateway (e.g. 172.18.0.1) outside configured proxy CIDR is NOT trusted
+    untrusted_req = SimpleNamespace(
+        client=SimpleNamespace(host="172.18.0.1"),
+        headers={"X-Forwarded-For": "203.0.113.9"},
+        app=SimpleNamespace(state=SimpleNamespace(settings=proxy_settings)),
+    )
+    assert get_client_ip(untrusted_req) == "172.18.0.1"  # type: ignore[arg-type]
+
+    # Invalid header values fall back cleanly to peer host
+    bad_header_req = SimpleNamespace(
+        client=SimpleNamespace(host="172.19.0.3"),
+        headers={"X-Forwarded-For": "not-an-ip, 10.0.0.2"},
+        app=SimpleNamespace(state=SimpleNamespace(settings=proxy_settings)),
+    )
+    assert get_client_ip(bad_header_req) == "172.19.0.3"  # type: ignore[arg-type]
+
+
+def test_rate_limiter_expired_bucket_cleanup_and_thread_safety() -> None:
+    """Expired IP buckets are cleaned automatically and concurrent checks remain thread-safe."""
+    import threading
+    from backend.app.security import SlidingWindowRateLimiter
+
+    now = [100.0]
+    limiter = SlidingWindowRateLimiter(
+        max_requests=2,
+        window_seconds=10,
+        enabled=True,
+        clock=lambda: now[0],
+        cleanup_interval_seconds=10,
+    )
+
+    assert limiter.check("198.51.100.1")[0] is True
+    assert limiter.check("198.51.100.2")[0] is True
+    assert limiter.active_bucket_count() == 2
+
+    # Advance past window -> next check triggers cleanup of expired buckets
+    now[0] = 115.0
+    assert limiter.check("198.51.100.3")[0] is True
+    assert limiter.active_bucket_count() == 1
+
+    # Thread-safe burst across multiple threads for a single key (limit=20)
+    concurrent_limiter = SlidingWindowRateLimiter(
+        max_requests=20,
+        window_seconds=60,
+        enabled=True,
+        cleanup_interval_seconds=0.0,
+    )
+    results: list[bool] = []
+    results_lock = threading.Lock()
+
+    def _worker() -> None:
+        allowed, _ = concurrent_limiter.check("shared-ip")
+        with results_lock:
+            results.append(allowed)
+
+    threads = [threading.Thread(target=_worker) for _ in range(30)]
+    for t in threads:
+        t.start()
+    for t in threads:
+        t.join()
+
+    assert results.count(True) == 20
+    assert results.count(False) == 10
+    concurrent_limiter.prune_expired()

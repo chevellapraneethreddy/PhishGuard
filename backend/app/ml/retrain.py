@@ -13,6 +13,7 @@ from __future__ import annotations
 import argparse
 import json
 import logging
+import re
 import shutil
 from dataclasses import asdict, dataclass
 from datetime import datetime, timezone
@@ -53,6 +54,38 @@ logger = logging.getLogger(__name__)
 
 class RetrainingError(RuntimeError):
     """Raised when retraining or promotion violates safety gates."""
+
+
+_CANDIDATE_VERSION_RE = re.compile(r"^[A-Za-z0-9][A-Za-z0-9._-]{0,63}$")
+
+
+def validate_candidate_version(version: str) -> str:
+    """Validate candidate model version names to block path traversal and invalid characters."""
+    if not isinstance(version, str):
+        raise RetrainingError("Candidate version must be a string.")
+    cleaned = version.strip()
+    if (
+        not cleaned
+        or cleaned in {".", ".."}
+        or ".." in cleaned
+        or "/" in cleaned
+        or "\\" in cleaned
+        or not _CANDIDATE_VERSION_RE.fullmatch(cleaned)
+    ):
+        raise RetrainingError(
+            f"Invalid candidate version '{version}'. Use 1-64 characters matching [A-Za-z0-9._-] without path separators or '..'."
+        )
+    return cleaned
+
+
+def _resolve_candidate_dir(models_dir: Path, version_name: str) -> Path:
+    """Resolve candidate directory safely beneath models/candidates."""
+    validated = validate_candidate_version(version_name)
+    candidates_root = (models_dir / "candidates").resolve()
+    target = (candidates_root / validated).resolve()
+    if target.parent != candidates_root:
+        raise RetrainingError(f"Invalid candidate path for version '{version_name}'.")
+    return target
 
 
 @dataclass(frozen=True)
@@ -173,6 +206,13 @@ def retrain_candidate(
     seed: int = RANDOM_SEED,
 ) -> RetrainReport:
     """Train a candidate model on train.csv + confirmed FP feedback and compare against active."""
+    version_name = (
+        validate_candidate_version(candidate_version)
+        if candidate_version is not None
+        else f"gb-candidate-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
+    )
+    candidate_dir = _resolve_candidate_dir(models_dir, version_name)
+
     train_path = processed_dir / "train.csv"
     test_path = processed_dir / "test.csv"
     if not train_path.exists() or not test_path.exists():
@@ -250,11 +290,6 @@ def retrain_candidate(
                 f"Candidate ROC-AUC ({cand_auc:.4f}) regressed beyond tolerance vs active ({act_auc:.4f})."
             )
 
-    version_name = (
-        candidate_version
-        or f"gb-candidate-{datetime.now(timezone.utc).strftime('%Y%m%dT%H%M%SZ')}"
-    )
-    candidate_dir = models_dir / "candidates" / version_name
     candidate_dir.mkdir(parents=True, exist_ok=True)
 
     importances = {
@@ -332,7 +367,8 @@ def promote_candidate(
             "Model promotion requires explicit approval (--approve)."
         )
 
-    candidate_dir = models_dir / "candidates" / candidate_version
+    candidate_version = validate_candidate_version(candidate_version)
+    candidate_dir = _resolve_candidate_dir(models_dir, candidate_version)
     cand_model = candidate_dir / "model.joblib"
     cand_config_path = candidate_dir / "model_config.json"
     if not cand_model.exists() or not cand_config_path.exists():

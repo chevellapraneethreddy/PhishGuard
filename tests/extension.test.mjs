@@ -711,3 +711,149 @@ test("content.js holds link navigation via preventDefault until background respo
   assert.equal(sentMessages[0].url, "http://paypa1-secure.example.com/login");
   assert.equal(navigatedTo.length, 0);
 });
+
+test("content.js handles concurrent clicks with feedback without silently dropping second links", () => {
+  const code = fs.readFileSync(path.resolve("extension/content.js"), "utf8");
+  const listeners = {};
+  const pendingCalls = [];
+  const navigatedTo = [];
+  let toastNode = null;
+
+  class FakeElement {
+    constructor(tag = "DIV") {
+      this.tagName = tag;
+      this.style = {};
+      this.attrs = {};
+      this.children = [];
+      this.textContent = "";
+      this.isConnected = true;
+    }
+    setAttribute(k, v) {
+      this.attrs[k] = v;
+    }
+    getAttribute(k) {
+      return this.attrs[k] ?? null;
+    }
+    hasAttribute(k) {
+      return Object.prototype.hasOwnProperty.call(this.attrs, k);
+    }
+    appendChild(child) {
+      this.children.push(child);
+      if (child.id === "phishguard-link-toast") {
+        toastNode = child;
+      }
+      return child;
+    }
+    attachShadow() {
+      return new FakeElement("SHADOW");
+    }
+    querySelector() {
+      return new FakeElement("BUTTON");
+    }
+    addEventListener() {}
+    remove() {}
+  }
+
+  class FakeAnchor extends FakeElement {
+    constructor(href) {
+      super("A");
+      this.href = href;
+      this.attrs.href = href;
+    }
+    closest(sel) {
+      return sel === "a[href]" ? this : null;
+    }
+  }
+
+  const body = new FakeElement("BODY");
+  const context = {
+    Element: FakeElement,
+    URL,
+    window: {
+      location: {
+        href: "https://news.example.com/",
+        origin: "https://news.example.com",
+        pathname: "/",
+        search: "",
+        assign: (u) => navigatedTo.push(u),
+      },
+    },
+    document: {
+      body,
+      documentElement: body,
+      createElement: (tag) => new FakeElement(tag),
+      getElementById: () => null,
+      addEventListener: (name, fn) => {
+        listeners[name] = fn;
+      },
+    },
+    chrome: {
+      runtime: {
+        lastError: null,
+        sendMessage: (msg, cb) => {
+          pendingCalls.push({ msg, cb });
+        },
+      },
+    },
+  };
+
+  vm.runInNewContext(code, context);
+
+  const clickEvent = (anchor, extra = {}) => ({
+    target: anchor,
+    button: 0,
+    defaultPrevented: false,
+    preventDefault: () => {},
+    stopPropagation: () => {},
+    stopImmediatePropagation: () => {},
+    ...extra,
+  });
+
+  const anchor1 = new FakeAnchor("https://slow.example.com/article-1");
+  const anchor2 = new FakeAnchor("http://paypa1-secure.example.com/login");
+  const anchor3 = new FakeAnchor("https://docs.python.org/3/");
+
+  // 1. First click starts check and displays toast
+  listeners.click(clickEvent(anchor1));
+  assert.equal(pendingCalls.length, 1);
+  assert.match(toastNode.textContent, /Checking link safety/i);
+
+  // 2. Duplicate click on same link gives clear feedback instead of silent drop or duplicate call
+  listeners.click(clickEvent(anchor1));
+  assert.equal(pendingCalls.length, 1);
+  assert.match(toastNode.textContent, /already in progress/i);
+
+  // 3. Clicking a second distinct link (Ctrl+click phishing URL) is NOT dropped and shows feedback
+  listeners.click(clickEvent(anchor2, { ctrlKey: true }));
+  assert.equal(pendingCalls.length, 2);
+  assert.equal(pendingCalls[1].msg.url, "http://paypa1-secure.example.com/login");
+  assert.equal(pendingCalls[1].msg.openInNewTab, true);
+  assert.match(toastNode.textContent, /Previous URL check still running/i);
+
+  // 4. Clicking a third distinct normal link supersedes anchor1's same-tab navigation
+  listeners.click(clickEvent(anchor3));
+  assert.equal(pendingCalls.length, 3);
+  assert.equal(pendingCalls[2].msg.url, "https://docs.python.org/3/");
+
+  // Phishing check finishes blocked -> no navigation
+  pendingCalls[1].cb({ ok: true, blocked: true });
+  assert.equal(toastNode.style.display, "flex");
+
+  // Stale anchor1 finishes legitimate -> does NOT hijack current tab after anchor3 was clicked
+  pendingCalls[0].cb({
+    ok: true,
+    blocked: false,
+    result: { verdict: "legitimate", risk_score: 0.05 },
+  });
+  assert.deepEqual(navigatedTo, []);
+  assert.equal(toastNode.style.display, "flex");
+
+  // Latest anchor3 finishes legitimate -> navigates cleanly and hides toast
+  pendingCalls[2].cb({
+    ok: true,
+    blocked: false,
+    result: { verdict: "legitimate", risk_score: 0.02 },
+  });
+  assert.deepEqual(navigatedTo, ["https://docs.python.org/3/"]);
+  assert.equal(toastNode.style.display, "none");
+});

@@ -20,6 +20,10 @@ import {
   setStoredAdminApiKey,
   validateApiBaseUrl,
 } from "./api";
+import {
+  canFetchProtectedSections,
+  shouldPromptForAdminKeyBeforeFetch,
+} from "./authGate";
 import { ListsSection } from "./components/ListsSection";
 import { ModelInfoSection } from "./components/ModelInfoSection";
 import { OverviewSection } from "./components/OverviewSection";
@@ -43,6 +47,7 @@ export function App() {
   const [apiDraft, setApiDraft] = useState(apiBaseUrl);
   const [adminKeyDraft, setAdminKeyDraft] = useState(() => getStoredAdminApiKey());
   const [authRequired, setAuthRequired] = useState(false);
+  const [authVerified, setAuthVerified] = useState(false);
   const [refreshToken, setRefreshToken] = useState(0);
 
   const [health, setHealth] = useState<HealthResponse | null>(null);
@@ -64,11 +69,22 @@ export function App() {
     setLoading(true);
     setGlobalError(null);
     setAuthRequired(false);
+    setAuthVerified(false);
 
     fetchHealth(apiBaseUrl)
       .then(async (h) => {
         if (!active) return;
         setHealth(h);
+        if (shouldPromptForAdminKeyBeforeFetch(h, getStoredAdminApiKey())) {
+          setAuthRequired(true);
+          setAuthVerified(false);
+          setOverview(null);
+          setModelInfo(null);
+          setGlobalError(
+            "Authentication required: Enter your admin API key to unlock the dashboard."
+          );
+          return;
+        }
         const [ov, mi] = await Promise.all([
           fetchOverviewStats(apiBaseUrl),
           fetchModelInfo(apiBaseUrl),
@@ -76,9 +92,12 @@ export function App() {
         if (!active) return;
         setOverview(ov);
         setModelInfo(mi);
+        setAuthRequired(false);
+        setAuthVerified(true);
       })
       .catch((err) => {
         if (!active) return;
+        setAuthVerified(false);
         if (err instanceof ApiError && (err.status === 401 || err.status === 403)) {
           setAuthRequired(true);
           setOverview(null);
@@ -87,6 +106,8 @@ export function App() {
           return;
         }
         setHealth(null);
+        setOverview(null);
+        setModelInfo(null);
         setGlobalError(
           err instanceof Error
             ? `Cannot reach PhishGuard backend (${err.message})`
@@ -163,6 +184,30 @@ export function App() {
     setPrefillReportUrl(scan.normalized_url);
     setPrefillScanId(scan.id);
     setActiveTab("reports");
+  }
+
+  const protectedSectionsReady = canFetchProtectedSections({
+    health,
+    authRequired,
+    authVerified,
+  });
+
+  function renderLockedTabPlaceholder(sectionLabel: string) {
+    if (loading) {
+      return <div className="card">Verifying admin session for {sectionLabel}...</div>;
+    }
+    if (authRequired) {
+      return (
+        <div className="empty-state card">
+          {sectionLabel} is locked until a valid Admin API Key is entered above.
+        </div>
+      );
+    }
+    return (
+      <div className="empty-state card">
+        {sectionLabel} is unavailable while the backend connection is offline.
+      </div>
+    );
   }
 
   const navItems: { id: TabId; label: string; icon: React.ReactNode; badge?: number }[] = [
@@ -285,41 +330,53 @@ export function App() {
               onScanComplete={triggerRefresh}
             />
           )}
-          {activeTab === "history" && (
-            <ScanHistorySection
-              apiBaseUrl={apiBaseUrl}
-              refreshToken={refreshToken}
-              onReportFalsePositive={handleOpenReport}
-              onQuickListRule={handleQuickListRule}
-            />
-          )}
-          {activeTab === "domains" && (
-            <TopDomainsSection
-              apiBaseUrl={apiBaseUrl}
-              refreshToken={refreshToken}
-              onBlockDomain={handleBlockDomain}
-            />
-          )}
-          {activeTab === "lists" && (
-            <ListsSection
-              apiBaseUrl={apiBaseUrl}
-              refreshToken={refreshToken}
-              onMutated={triggerRefresh}
-            />
-          )}
-          {activeTab === "reports" && (
-            <ReportsSection
-              apiBaseUrl={apiBaseUrl}
-              refreshToken={refreshToken}
-              prefillUrl={prefillReportUrl}
-              prefillScanId={prefillScanId}
-              onClearPrefill={() => {
-                setPrefillReportUrl("");
-                setPrefillScanId(null);
-              }}
-              onMutated={triggerRefresh}
-            />
-          )}
+          {activeTab === "history" &&
+            (protectedSectionsReady ? (
+              <ScanHistorySection
+                apiBaseUrl={apiBaseUrl}
+                refreshToken={refreshToken}
+                onReportFalsePositive={handleOpenReport}
+                onQuickListRule={handleQuickListRule}
+              />
+            ) : (
+              renderLockedTabPlaceholder("Scan History")
+            ))}
+          {activeTab === "domains" &&
+            (protectedSectionsReady ? (
+              <TopDomainsSection
+                apiBaseUrl={apiBaseUrl}
+                refreshToken={refreshToken}
+                onBlockDomain={handleBlockDomain}
+              />
+            ) : (
+              renderLockedTabPlaceholder("Top Flagged Domains")
+            ))}
+          {activeTab === "lists" &&
+            (protectedSectionsReady ? (
+              <ListsSection
+                apiBaseUrl={apiBaseUrl}
+                refreshToken={refreshToken}
+                onMutated={triggerRefresh}
+              />
+            ) : (
+              renderLockedTabPlaceholder("Allow & Block Lists")
+            ))}
+          {activeTab === "reports" &&
+            (protectedSectionsReady ? (
+              <ReportsSection
+                apiBaseUrl={apiBaseUrl}
+                refreshToken={refreshToken}
+                prefillUrl={prefillReportUrl}
+                prefillScanId={prefillScanId}
+                onClearPrefill={() => {
+                  setPrefillReportUrl("");
+                  setPrefillScanId(null);
+                }}
+                onMutated={triggerRefresh}
+              />
+            ) : (
+              renderLockedTabPlaceholder("False-Positive Reports")
+            ))}
           {activeTab === "model" && (
             <ModelInfoSection modelInfo={modelInfo} loading={loading} />
           )}

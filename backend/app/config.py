@@ -57,6 +57,11 @@ class Settings:
         ).split(",")
         if origin.strip()
     )
+    trusted_proxies: tuple[str, ...] = tuple(
+        proxy.strip()
+        for proxy in os.getenv("PHISHGUARD_TRUSTED_PROXIES", "").split(",")
+        if proxy.strip()
+    )
     log_level: str = os.getenv("PHISHGUARD_LOG_LEVEL", "INFO")
 
 

@@ -10,7 +10,9 @@
   }
   window.__phishguardClickGuardInstalled = true;
 
-  let activeCheckInFlight = false;
+  let activeChecks = 0;
+  let latestSameTabCheckId = 0;
+  const inFlightKeys = new Set();
   let toastEl = null;
 
   function ensureToast() {
@@ -201,9 +203,6 @@
     event.stopPropagation();
     event.stopImmediatePropagation();
 
-    if (activeCheckInFlight) return;
-    activeCheckInFlight = true;
-
     const targetUrl = anchor.href;
     const openInNewTab =
       event.button === 1 ||
@@ -211,8 +210,31 @@
       event.metaKey ||
       event.shiftKey ||
       (anchor.target && anchor.target.toLowerCase() === "_blank");
+    const requestKey = `${openInNewTab ? "tab" : "self"}:${targetUrl}`;
 
-    showToast("PhishGuard: Checking link safety...");
+    if (inFlightKeys.has(requestKey)) {
+      showToast("PhishGuard: Verification already in progress for this link...");
+      return;
+    }
+
+    const hadPriorCheck = activeChecks > 0;
+    inFlightKeys.add(requestKey);
+    activeChecks += 1;
+    const sameTabCheckId = openInNewTab ? 0 : ++latestSameTabCheckId;
+
+    showToast(
+      hadPriorCheck
+        ? "PhishGuard: Previous URL check still running — checking this link..."
+        : "PhishGuard: Checking link safety..."
+    );
+
+    const finalizeCheck = () => {
+      inFlightKeys.delete(requestKey);
+      activeChecks = Math.max(0, activeChecks - 1);
+      if (activeChecks === 0) {
+        hideToast();
+      }
+    };
 
     try {
       chrome.runtime.sendMessage(
@@ -222,8 +244,7 @@
           openInNewTab,
         },
         (response) => {
-          activeCheckInFlight = false;
-          hideToast();
+          finalizeCheck();
 
           if (chrome.runtime.lastError || !response) {
             showDecisionModal({
@@ -253,7 +274,7 @@
           }
 
           if (response.bypassed || (response.result && response.result.verdict === "legitimate")) {
-            if (!openInNewTab) {
+            if (!openInNewTab && sameTabCheckId === latestSameTabCheckId) {
               window.location.assign(targetUrl);
             }
             return;
@@ -265,6 +286,9 @@
           }
 
           if (response.result && response.result.verdict === "suspicious") {
+            if (!openInNewTab && sameTabCheckId !== latestSameTabCheckId) {
+              return;
+            }
             const pct = Math.round(Number(response.result.risk_score || 0) * 100);
             showDecisionModal({
               title: "Suspicious Link Detected",
@@ -291,8 +315,7 @@
         }
       );
     } catch {
-      activeCheckInFlight = false;
-      hideToast();
+      finalizeCheck();
       showDecisionModal({
         title: "PhishGuard Verification Unavailable",
         badgeText: "Extension Reloaded",
