@@ -328,3 +328,55 @@ def test_rate_limiter_expired_bucket_cleanup_and_thread_safety() -> None:
     assert results.count(True) == 20
     assert results.count(False) == 10
     concurrent_limiter.prune_expired()
+
+
+def test_placeholder_api_keys_rejected_and_fail_closed(temp_db_url: str) -> None:
+    """Template placeholder keys from .env.example cannot authenticate protected endpoints."""
+    with _auth_client(
+        temp_db_url,
+        api_key="replace-with-strong-scan-api-key",
+        admin_api_key="replace-with-strong-admin-api-key",
+    ) as client:
+        scan_resp = client.post(
+            "/api/v1/check",
+            json={"url": "https://github.com/"},
+            headers={"X-API-Key": "replace-with-strong-scan-api-key"},
+        )
+        assert scan_resp.status_code == 503
+
+        admin_resp = client.get(
+            "/api/v1/stats/overview",
+            headers={"X-API-Key": "replace-with-strong-admin-api-key"},
+        )
+        assert admin_resp.status_code == 503
+
+
+def test_ready_and_get_client_ip_skip_dns_when_forwarded_header_absent(
+    temp_db_url: str, monkeypatch
+) -> None:
+    """Health/readiness probes without X-Forwarded-For never trigger proxy DNS lookups."""
+    import socket
+
+    def _fail_dns(*_args, **_kwargs):
+        raise AssertionError("socket.getaddrinfo must not run when X-Forwarded-For is absent")
+
+    monkeypatch.setattr(socket, "getaddrinfo", _fail_dns)
+
+    settings = Settings(
+        database_url=temp_db_url,
+        model_path=MODELS_DIR / "phishing_rf_v1.joblib",
+        model_config_path=MODELS_DIR / "model_config.json",
+        auth_enabled=True,
+        api_key=SCAN_KEY,
+        admin_api_key=ADMIN_KEY,
+        trusted_proxies=("frontend",),
+    )
+    app = create_app(settings=settings)
+    with TestClient(app) as client:
+        r = client.get("/ready")
+        assert r.status_code == 200
+        assert r.json()["status"] == "ok"
+
+        h = client.get("/health")
+        assert h.status_code == 200
+        assert h.json()["status"] == "ok"

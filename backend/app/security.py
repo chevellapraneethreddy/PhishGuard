@@ -15,6 +15,51 @@ from fastapi import HTTPException, Request, status
 from backend.app.config import Settings
 
 
+_PLACEHOLDER_KEYS = frozenset(
+    {
+        "replace-with-strong-scan-api-key",
+        "replace-with-strong-admin-api-key",
+        "changeme",
+        "change-me",
+        "secret",
+        "default",
+    }
+)
+_PLACEHOLDER_PREFIXES = (
+    "replace-with-",
+    "changeme",
+    "change-me",
+    "your-api-key",
+    "your-admin-api-key",
+    "placeholder",
+    "example-",
+)
+
+_DNS_CACHE_LOCK = threading.Lock()
+_DNS_CACHE: dict[str, tuple[float, set[str]]] = {}
+_DNS_POSITIVE_TTL_SECONDS = 30.0
+_DNS_NEGATIVE_TTL_SECONDS = 5.0
+
+
+def is_placeholder_api_key(value: str | None) -> bool:
+    """Return True if an API key is an unreplaced template placeholder."""
+    if not value:
+        return False
+    lowered = value.strip().lower()
+    if not lowered:
+        return False
+    return lowered in _PLACEHOLDER_KEYS or any(
+        lowered.startswith(prefix) for prefix in _PLACEHOLDER_PREFIXES
+    )
+
+
+def _usable_api_key(expected: str | None) -> str | None:
+    """Return configured API key only when non-empty and not a template placeholder."""
+    if not expected or not expected.strip() or is_placeholder_api_key(expected):
+        return None
+    return expected.strip()
+
+
 def _extract_api_key(request: Request) -> str | None:
     """Extract API key from X-API-Key header or Authorization: Bearer token."""
     direct = request.headers.get("X-API-Key")
@@ -29,16 +74,45 @@ def _extract_api_key(request: Request) -> str | None:
 
 
 def _matches_key(provided: str | None, expected: str | None) -> bool:
-    """Constant-time API key comparison."""
-    if not provided or not expected:
+    """Constant-time API key comparison rejecting template placeholder values."""
+    usable = _usable_api_key(expected)
+    if not provided or not usable:
         return False
-    return hmac.compare_digest(provided.encode("utf-8"), expected.encode("utf-8"))
+    return hmac.compare_digest(provided.encode("utf-8"), usable.encode("utf-8"))
 
 
-def _resolve_trusted_ips(trusted_proxies: tuple[str, ...]) -> tuple[set[str], list[ipaddress._BaseNetwork]]:
-    """Parse configured trusted proxy IPs, CIDRs, and local container hostnames."""
+def _resolve_proxy_hostname(hostname: str) -> set[str]:
+    """Resolve a trusted proxy hostname with a short TTL cache to prevent DNS stalls."""
+    key = hostname.lower()
+    now = time.monotonic()
+    with _DNS_CACHE_LOCK:
+        cached = _DNS_CACHE.get(key)
+        if cached is not None and now < cached[0]:
+            return cached[1]
+
+    resolved: set[str] = set()
+    ttl = _DNS_NEGATIVE_TTL_SECONDS
+    try:
+        for family, _type, _proto, _canon, sockaddr in socket.getaddrinfo(hostname, None):
+            if family in (socket.AF_INET, socket.AF_INET6) and sockaddr:
+                resolved.add(str(ipaddress.ip_address(sockaddr[0])))
+        if resolved:
+            ttl = _DNS_POSITIVE_TTL_SECONDS
+    except OSError:
+        resolved = set()
+
+    with _DNS_CACHE_LOCK:
+        _DNS_CACHE[key] = (now + ttl, resolved)
+    return resolved
+
+
+def _resolve_trusted_ips(
+    trusted_proxies: tuple[str, ...],
+) -> tuple[set[str], list[ipaddress._BaseNetwork], list[str]]:
+    """Parse configured trusted proxy IPs, CIDRs, and hostnames without eager DNS."""
     exact_hosts: set[str] = set()
     networks: list[ipaddress._BaseNetwork] = []
+    hostnames: list[str] = []
     for entry in trusted_proxies:
         cleaned = entry.strip()
         if not cleaned:
@@ -54,30 +128,28 @@ def _resolve_trusted_ips(trusted_proxies: tuple[str, ...]) -> tuple[set[str], li
             continue
         except ValueError:
             pass
-        # Allow service/container hostnames such as "frontend" in Docker Compose.
-        exact_hosts.add(cleaned.lower())
-        try:
-            for family, _type, _proto, _canon, sockaddr in socket.getaddrinfo(cleaned, None):
-                if family in (socket.AF_INET, socket.AF_INET6) and sockaddr:
-                    exact_hosts.add(str(ipaddress.ip_address(sockaddr[0])))
-        except OSError:
-            continue
-    return exact_hosts, networks
+        hostnames.append(cleaned.lower())
+    return exact_hosts, networks, hostnames
 
 
 def _is_trusted_proxy(peer_host: str, trusted_proxies: tuple[str, ...]) -> bool:
     """Return True only when the immediate TCP peer belongs to trusted_proxies."""
     if not trusted_proxies or not peer_host:
         return False
-    exact_hosts, networks = _resolve_trusted_ips(trusted_proxies)
+    exact_hosts, networks, hostnames = _resolve_trusted_ips(trusted_proxies)
     try:
         peer_addr = ipaddress.ip_address(peer_host)
     except ValueError:
         return peer_host.lower() in exact_hosts
 
-    if str(peer_addr) in exact_hosts:
+    peer_canonical = str(peer_addr)
+    if peer_canonical in exact_hosts or any(peer_addr in net for net in networks):
         return True
-    return any(peer_addr in net for net in networks)
+
+    for hostname in hostnames:
+        if peer_canonical in _resolve_proxy_hostname(hostname):
+            return True
+    return False
 
 
 def get_client_ip(
@@ -86,30 +158,31 @@ def get_client_ip(
 ) -> str:
     """Resolve client IP safely, trusting X-Forwarded-For only from configured proxies.
 
-    When the TCP peer is a trusted proxy, X-Forwarded-For is walked right-to-left
-    so the first untrusted client IP appended by the proxy is selected instead of
-    an arbitrary leftmost value forged by the caller.
+    Short-circuits immediately when X-Forwarded-For is absent so health/readiness
+    probes and direct requests never incur proxy DNS resolution overhead.
     """
     peer_host = request.client.host if (request.client and request.client.host) else ""
+    forwarded = request.headers.get("X-Forwarded-For")
+    if not forwarded or not peer_host:
+        return peer_host or "unknown"
+
     if trusted_proxies is None:
         settings = getattr(request.app.state, "settings", None)
         configured = getattr(settings, "trusted_proxies", ())
     else:
         configured = trusted_proxies
 
-    if peer_host and configured and _is_trusted_proxy(peer_host, configured):
-        forwarded = request.headers.get("X-Forwarded-For")
-        if forwarded:
-            candidates = [part.strip() for part in forwarded.split(",") if part.strip()]
-            for candidate in reversed(candidates):
-                try:
-                    canonical = str(ipaddress.ip_address(candidate))
-                except ValueError:
-                    continue
-                if not _is_trusted_proxy(canonical, configured):
-                    return canonical
+    if configured and _is_trusted_proxy(peer_host, configured):
+        candidates = [part.strip() for part in forwarded.split(",") if part.strip()]
+        for candidate in reversed(candidates):
+            try:
+                canonical = str(ipaddress.ip_address(candidate))
+            except ValueError:
+                continue
+            if not _is_trusted_proxy(canonical, configured):
+                return canonical
 
-    return peer_host or "unknown"
+    return peer_host
 
 
 def require_scan_auth(request: Request) -> None:
@@ -118,7 +191,14 @@ def require_scan_auth(request: Request) -> None:
     if not settings.auth_enabled:
         return
 
-    if not settings.api_key and not settings.admin_api_key:
+    scan_key = _usable_api_key(settings.api_key)
+    admin_key = _usable_api_key(settings.admin_api_key)
+    if not scan_key and not admin_key:
+        if is_placeholder_api_key(settings.api_key) or is_placeholder_api_key(settings.admin_api_key):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Authentication is enabled but placeholder API keys must be replaced with strong secrets.",
+            )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Authentication is enabled but no API keys are configured.",
@@ -131,7 +211,7 @@ def require_scan_auth(request: Request) -> None:
             detail="Missing API key. Supply X-API-Key header.",
         )
 
-    if _matches_key(provided, settings.api_key) or _matches_key(provided, settings.admin_api_key):
+    if _matches_key(provided, scan_key) or _matches_key(provided, admin_key):
         return
 
     raise HTTPException(
@@ -146,7 +226,14 @@ def require_admin_auth(request: Request) -> None:
     if not settings.auth_enabled:
         return
 
-    if not settings.admin_api_key:
+    admin_key = _usable_api_key(settings.admin_api_key)
+    scan_key = _usable_api_key(settings.api_key)
+    if not admin_key:
+        if is_placeholder_api_key(settings.admin_api_key):
+            raise HTTPException(
+                status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
+                detail="Admin authentication is enabled but PHISHGUARD_ADMIN_API_KEY still uses a placeholder value.",
+            )
         raise HTTPException(
             status_code=status.HTTP_503_SERVICE_UNAVAILABLE,
             detail="Admin authentication is enabled but PHISHGUARD_ADMIN_API_KEY is not configured.",
@@ -159,10 +246,10 @@ def require_admin_auth(request: Request) -> None:
             detail="Missing admin API key. Supply X-API-Key header.",
         )
 
-    if _matches_key(provided, settings.admin_api_key):
+    if _matches_key(provided, admin_key):
         return
 
-    if _matches_key(provided, settings.api_key):
+    if _matches_key(provided, scan_key):
         raise HTTPException(
             status_code=status.HTTP_403_FORBIDDEN,
             detail="Admin privileges are required for this endpoint.",

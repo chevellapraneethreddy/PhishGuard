@@ -17,7 +17,7 @@ from backend.app.config import Settings, get_settings
 from backend.app.database.db import check_db_health, create_db_engine, create_session_factory, init_db
 from backend.app.logging_config import configure_structured_logging
 from backend.app.ml.predictor import PhishingPredictor
-from backend.app.security import SlidingWindowRateLimiter, get_client_ip
+from backend.app.security import SlidingWindowRateLimiter, get_client_ip, is_placeholder_api_key
 
 logger = logging.getLogger(__name__)
 
@@ -64,6 +64,13 @@ def create_app(
         ):
             logger.warning(
                 "Authentication is enabled but one or more API keys are missing; protected endpoints will fail closed."
+            )
+        elif runtime_settings.auth_enabled and (
+            is_placeholder_api_key(runtime_settings.api_key)
+            or is_placeholder_api_key(runtime_settings.admin_api_key)
+        ):
+            logger.warning(
+                "Authentication is enabled with placeholder API keys; protected endpoints will fail closed until replaced."
             )
         yield
         engine.dispose()

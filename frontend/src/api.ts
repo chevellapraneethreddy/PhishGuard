@@ -11,12 +11,23 @@ import type {
   TopFlaggedDomainsResponse,
   URLCheckResponse,
   Verdict,
-} from "./types";
+} from "./types.ts";
 
-export const DEFAULT_API_BASE: string =
-  import.meta.env.VITE_API_BASE_URL !== undefined
-    ? String(import.meta.env.VITE_API_BASE_URL)
-    : "http://127.0.0.1:8000";
+export const DASHBOARD_API_STORAGE_KEY = "phishguard_dashboard_api";
+
+export const DEFAULT_API_BASE: string = (() => {
+  const raw =
+    typeof import.meta !== "undefined" &&
+    import.meta.env &&
+    import.meta.env.VITE_API_BASE_URL !== undefined
+      ? import.meta.env.VITE_API_BASE_URL
+      : "http://127.0.0.1:8000";
+  const trimmed = String(raw).trim();
+  if (!trimmed || trimmed === "/") {
+    return "";
+  }
+  return trimmed;
+})();
 
 const SESSION_API_KEY_STORAGE = "phishguard_admin_api_key";
 const LOOPBACK_HOSTS = new Set(["127.0.0.1", "localhost", "::1", "[::1]"]);
@@ -43,6 +54,9 @@ export function setStoredAdminApiKey(key: string): void {
 }
 
 export function validateApiBaseUrl(rawUrl: string): string {
+  if (typeof rawUrl !== "string") {
+    throw new Error("Invalid API URL format.");
+  }
   const trimmed = rawUrl.trim();
   if (!trimmed || trimmed === "/") {
     return "";
@@ -51,7 +65,9 @@ export function validateApiBaseUrl(rawUrl: string): string {
   try {
     parsed = new URL(trimmed);
   } catch {
-    throw new Error("Invalid API URL format.");
+    throw new Error(
+      "Invalid API URL format. Use https://..., http://localhost:..., or leave blank for same-origin proxy."
+    );
   }
   if (parsed.username || parsed.password) {
     throw new Error("API URL must not contain embedded credentials.");
@@ -65,8 +81,42 @@ export function validateApiBaseUrl(rawUrl: string): string {
   return `${parsed.origin}${parsed.pathname.replace(/\/+$/, "")}`;
 }
 
-async function requestJson<T>(baseUrl: string, path: string, init?: RequestInit): Promise<T> {
+export function resolveInitialApiBaseUrl(
+  storedValue: string | null | undefined,
+  fallbackBase: string = DEFAULT_API_BASE
+): { apiBaseUrl: string; recoveredFromInvalid: boolean } {
+  let safeFallback = "";
+  try {
+    safeFallback = validateApiBaseUrl(fallbackBase);
+  } catch {
+    safeFallback = "";
+  }
+
+  if (storedValue == null) {
+    return { apiBaseUrl: safeFallback, recoveredFromInvalid: false };
+  }
+
+  try {
+    return {
+      apiBaseUrl: validateApiBaseUrl(storedValue),
+      recoveredFromInvalid: false,
+    };
+  } catch {
+    return {
+      apiBaseUrl: safeFallback,
+      recoveredFromInvalid: true,
+    };
+  }
+}
+
+export function buildRequestUrl(baseUrl: string, path: string): string {
   const cleanBase = validateApiBaseUrl(baseUrl);
+  const normalizedPath = path.startsWith("/") ? path : `/${path}`;
+  return cleanBase ? `${cleanBase}${normalizedPath}` : normalizedPath;
+}
+
+async function requestJson<T>(baseUrl: string, path: string, init?: RequestInit): Promise<T> {
+  const targetUrl = buildRequestUrl(baseUrl, path);
   const apiKey = getStoredAdminApiKey();
   const headers: Record<string, string> = {
     "Content-Type": "application/json",
@@ -76,7 +126,7 @@ async function requestJson<T>(baseUrl: string, path: string, init?: RequestInit)
     headers["X-API-Key"] = apiKey;
   }
 
-  const resp = await fetch(`${cleanBase}${path}`, {
+  const resp = await fetch(targetUrl, {
     ...init,
     headers,
   });

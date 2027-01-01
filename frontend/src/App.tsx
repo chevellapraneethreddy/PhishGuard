@@ -12,11 +12,13 @@ import {
 import {
   ApiError,
   createListEntry,
+  DASHBOARD_API_STORAGE_KEY,
   DEFAULT_API_BASE,
   fetchHealth,
   fetchModelInfo,
   fetchOverviewStats,
   getStoredAdminApiKey,
+  resolveInitialApiBaseUrl,
   setStoredAdminApiKey,
   validateApiBaseUrl,
 } from "./api";
@@ -41,9 +43,16 @@ type TabId = "overview" | "history" | "domains" | "lists" | "reports" | "model";
 
 export function App() {
   const [activeTab, setActiveTab] = useState<TabId>("overview");
-  const [apiBaseUrl, setApiBaseUrl] = useState<string>(
-    () => localStorage.getItem("phishguard_dashboard_api") ?? DEFAULT_API_BASE
-  );
+  const [apiBaseUrl, setApiBaseUrl] = useState<string>(() => {
+    const resolved = resolveInitialApiBaseUrl(
+      localStorage.getItem(DASHBOARD_API_STORAGE_KEY),
+      DEFAULT_API_BASE
+    );
+    if (resolved.recoveredFromInvalid) {
+      localStorage.removeItem(DASHBOARD_API_STORAGE_KEY);
+    }
+    return resolved.apiBaseUrl;
+  });
   const [apiDraft, setApiDraft] = useState(apiBaseUrl);
   const [adminKeyDraft, setAdminKeyDraft] = useState(() => getStoredAdminApiKey());
   const [authRequired, setAuthRequired] = useState(false);
@@ -129,11 +138,20 @@ export function App() {
     setGlobalError(null);
     try {
       const cleaned = validateApiBaseUrl(apiDraft);
-      localStorage.setItem("phishguard_dashboard_api", cleaned);
+      if (cleaned) {
+        localStorage.setItem(DASHBOARD_API_STORAGE_KEY, cleaned);
+      } else {
+        localStorage.removeItem(DASHBOARD_API_STORAGE_KEY);
+      }
       setApiDraft(cleaned);
       setApiBaseUrl(cleaned);
+      setBannerMsg(
+        cleaned
+          ? `Connected dashboard API to ${cleaned}.`
+          : "Using same-origin Nginx proxy for API requests."
+      );
     } catch (err) {
-      setGlobalError(err instanceof Error ? err.message : "Invalid API URL.");
+      setGlobalError(err instanceof Error ? err.message : "Invalid API URL format.");
     }
   }
 
@@ -143,6 +161,21 @@ export function App() {
     setGlobalError(null);
     setStoredAdminApiKey(adminKeyDraft);
     setAuthRequired(false);
+    if (apiDraft !== apiBaseUrl) {
+      try {
+        const cleaned = validateApiBaseUrl(apiDraft);
+        if (cleaned) {
+          localStorage.setItem(DASHBOARD_API_STORAGE_KEY, cleaned);
+        } else {
+          localStorage.removeItem(DASHBOARD_API_STORAGE_KEY);
+        }
+        setApiDraft(cleaned);
+        setApiBaseUrl(cleaned);
+      } catch (err) {
+        setGlobalError(err instanceof Error ? err.message : "Invalid API URL format.");
+        return;
+      }
+    }
     triggerRefresh();
   }
 
@@ -277,29 +310,46 @@ export function App() {
         <header className="topbar">
           <h2 className="topbar-title">{titles[activeTab]}</h2>
           <div className="topbar-controls">
-            <form onSubmit={handleApplyApiUrl} style={{ display: "flex", gap: 8 }}>
-              <input
-                aria-label="Backend API URL"
-                className="api-input"
-                type="text"
-                placeholder="http://127.0.0.1:8000 (or blank for proxy)"
-                value={apiDraft}
-                onChange={(e) => setApiDraft(e.target.value)}
-              />
+            <form onSubmit={handleApplyApiUrl} className="topbar-form">
+              <div className="topbar-field">
+                <label htmlFor="dashboard-api-url" className="topbar-label">
+                  Backend URL
+                </label>
+                <input
+                  id="dashboard-api-url"
+                  name="backend_api_url"
+                  aria-label="Backend API URL"
+                  className="api-input"
+                  type="text"
+                  autoComplete="off"
+                  spellCheck={false}
+                  placeholder="Blank = same-origin proxy (or http://127.0.0.1:8001)"
+                  value={apiDraft}
+                  onChange={(e) => setApiDraft(e.target.value)}
+                />
+              </div>
               <button type="submit" className="btn">
                 Connect
               </button>
             </form>
-            <form onSubmit={handleApplyAdminKey} style={{ display: "flex", gap: 8 }}>
-              <input
-                aria-label="Admin API Key"
-                className="api-input"
-                style={{ width: 185 }}
-                type="password"
-                placeholder="Admin API Key"
-                value={adminKeyDraft}
-                onChange={(e) => setAdminKeyDraft(e.target.value)}
-              />
+            <form onSubmit={handleApplyAdminKey} className="topbar-form">
+              <div className="topbar-field">
+                <label htmlFor="dashboard-admin-key" className="topbar-label">
+                  Admin Key
+                </label>
+                <input
+                  id="dashboard-admin-key"
+                  name="admin_api_key"
+                  aria-label="Admin API Key"
+                  className="api-input"
+                  style={{ width: 185 }}
+                  type="password"
+                  autoComplete="off"
+                  placeholder="PHISHGUARD_ADMIN_API_KEY"
+                  value={adminKeyDraft}
+                  onChange={(e) => setAdminKeyDraft(e.target.value)}
+                />
+              </div>
               <button type="submit" className="btn btn-primary">
                 Unlock
               </button>

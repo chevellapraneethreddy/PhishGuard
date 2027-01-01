@@ -147,13 +147,33 @@ body {
 
 .topbar-controls {
   display: flex;
-  align-items: center;
+  align-items: flex-end;
   gap: 10px;
   flex-wrap: wrap;
 }
 
+.topbar-form {
+  display: flex;
+  align-items: flex-end;
+  gap: 8px;
+}
+
+.topbar-field {
+  display: flex;
+  flex-direction: column;
+  gap: 3px;
+}
+
+.topbar-label {
+  font-size: 10px;
+  font-weight: 600;
+  text-transform: uppercase;
+  letter-spacing: 0.05em;
+  color: var(--text-muted);
+}
+
 .api-input {
-  width: 240px;
+  width: 260px;
   background: #020617;
   color: var(--text);
   border: 1px solid #334155;
