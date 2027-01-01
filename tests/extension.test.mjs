@@ -26,9 +26,17 @@ test("shared.js validates and normalizes API URLs and inspectable HTTP(S) links"
   assert.equal(normalizeApiBaseUrl("http://127.0.0.1:8000/"), "http://127.0.0.1:8000");
   assert.equal(normalizeApiBaseUrl("http://127.0.0.1:8001/"), "http://127.0.0.1:8001");
   assert.equal(normalizeApiBaseUrl("http://localhost:8000/"), "http://localhost:8000");
+  assert.equal(
+    normalizeApiBaseUrl("https://phishguard-api.onrender.com/"),
+    "https://phishguard-api.onrender.com"
+  );
   assert.equal(normalizeApiBaseUrl("https://api.example.com/pg///"), "https://api.example.com/pg");
   assert.equal(getOptionalHostPermissionPattern("http://127.0.0.1:8001"), null);
   assert.equal(getOptionalHostPermissionPattern("http://localhost:8001"), null);
+  assert.equal(
+    getOptionalHostPermissionPattern("https://phishguard-api.onrender.com"),
+    "https://phishguard-api.onrender.com/*"
+  );
   assert.equal(
     getOptionalHostPermissionPattern("https://api.example.com:8443/pg"),
     "https://api.example.com/*"

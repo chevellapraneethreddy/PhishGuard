@@ -47,3 +47,14 @@ def test_sqlite_persistence_roundtrip(temp_db_url: str) -> None:
         assert json.loads(fetched.reasons_json) == ["Uses unencrypted HTTP rather than HTTPS."]
 
     engine.dispose()
+
+
+def test_sqlite_engine_creates_missing_parent_directory(tmp_path) -> None:
+    """File-backed SQLite URLs create missing parent directories automatically."""
+    nested_db = tmp_path / "nested" / "dir" / "phishguard.db"
+    assert not nested_db.parent.exists()
+    engine = create_db_engine(f"sqlite:///{nested_db.as_posix()}")
+    init_db(engine)
+    assert nested_db.exists()
+    assert check_db_health(engine) is True
+    engine.dispose()

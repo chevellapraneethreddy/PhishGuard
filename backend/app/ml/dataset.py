@@ -64,14 +64,16 @@ PUBLIC_BENIGN_SITEMAPS: tuple[tuple[str, str], ...] = (
 
 # Excluded from benign training so key verification domains stay genuinely unseen.
 EXCLUDED_EVAL_GROUPS: frozenset[str] = frozenset(
-    {"python.org", "github.com", "mozilla.org"}
+    {"python.org", "github.com", "mozilla.org", "wikipedia.org"}
 )
 
 RANDOM_SEED = 42
-TARGET_PHISHING_SAMPLES = 10_000
+TARGET_PHISHING_SAMPLES = 11_500
 TARGET_BENIGN_SITEMAPS = 2_200
 TARGET_BENIGN_DEV_ACADEMIC = 650
 TARGET_BENIGN_WIKIPEDIA = 5_150
+TARGET_BENIGN_OBSERVED_ROOTS = 600
+TARGET_BENIGN_TRANCO_WWW = 1_000
 MAX_PER_DOMAIN_BENIGN = 220
 TRANCO_POOL_SIZE = 100_000
 WIKIPEDIA_BATCHES = 18
@@ -529,6 +531,7 @@ def prepare_dataset(
     )
 
     tranco_urls: list[str] = []
+    tranco_www_urls: list[str] = []
     with paths["tranco"].open("r", encoding="utf-8", errors="ignore", newline="") as fh:
         reader = csv.reader(fh)
         for idx, row in enumerate(reader):
@@ -538,6 +541,8 @@ def prepare_dataset(
                 domain = row[1].strip()
                 if domain:
                     tranco_urls.append(f"https://{domain}/")
+                    if not domain.lower().startswith("www."):
+                        tranco_www_urls.append(f"https://www.{domain}/")
 
     seen_benign_urls: set[str] = set()
     domain_counts: dict[str, int] = {}
@@ -580,9 +585,45 @@ def prepare_dataset(
         prefer_deep_urls=False,
     )
 
+    observed_root_candidates = [
+        f"https://{rec['hostname']}/"
+        for rec in (sitemaps_clean + hn_clean + wiki_clean)
+        if str(rec["hostname"]).count(".") >= 2
+    ]
+    obs_root_clean, obs_mal, obs_dup, obs_ov = _collect_benign_candidates(
+        raw_urls=observed_root_candidates,
+        source_name="observed_benign_root",
+        target_count=TARGET_BENIGN_OBSERVED_ROOTS,
+        seen_benign_urls=seen_benign_urls,
+        all_phish_hostnames=all_phish_hostnames,
+        all_phish_groups=all_phish_groups,
+        domain_counts=domain_counts,
+        max_per_domain=MAX_PER_DOMAIN_BENIGN + 2,
+        rng=rng,
+    )
+
+    tranco_www_clean, twww_mal, twww_dup, twww_ov = _collect_benign_candidates(
+        raw_urls=tranco_www_urls,
+        source_name="tranco_www_root",
+        target_count=TARGET_BENIGN_TRANCO_WWW,
+        seen_benign_urls=seen_benign_urls,
+        all_phish_hostnames=all_phish_hostnames,
+        all_phish_groups=all_phish_groups,
+        domain_counts=domain_counts,
+        max_per_domain=5,
+        rng=rng,
+    )
+
     remaining_benign_target = max(
         0,
-        len(phish_sample) - (len(sitemaps_clean) + len(hn_clean) + len(wiki_clean)),
+        len(phish_sample)
+        - (
+            len(sitemaps_clean)
+            + len(hn_clean)
+            + len(wiki_clean)
+            + len(obs_root_clean)
+            + len(tranco_www_clean)
+        ),
     )
     tranco_clean, tr_mal, tr_dup, tr_ov = _collect_benign_candidates(
         raw_urls=tranco_urls,
@@ -596,7 +637,14 @@ def prepare_dataset(
         rng=rng,
     )
 
-    benign_sample = sitemaps_clean + hn_clean + wiki_clean + tranco_clean
+    benign_sample = (
+        sitemaps_clean
+        + hn_clean
+        + wiki_clean
+        + obs_root_clean
+        + tranco_www_clean
+        + tranco_clean
+    )
     combined = phish_sample + benign_sample
     rng.shuffle(combined)
 
@@ -709,10 +757,10 @@ def prepare_dataset(
         phishing_duplicates_removed=op_dups + pdb_dups + cross_feed_dups,
         phishing_valid_unique=len(all_phish),
         phishing_sampled=len(phish_sample),
-        benign_raw_pool=len(tranco_urls) + len(wiki_raw) + len(hn_raw) + len(sitemaps_raw),
-        benign_malformed_or_invalid=sm_mal + hn_mal + wk_mal + tr_mal,
-        benign_duplicates_removed=sm_dup + hn_dup + wk_dup + tr_dup,
-        benign_overlap_removed=sm_ov + hn_ov + wk_ov + tr_ov,
+        benign_raw_pool=len(tranco_urls) + len(tranco_www_urls) + len(wiki_raw) + len(hn_raw) + len(sitemaps_raw),
+        benign_malformed_or_invalid=sm_mal + hn_mal + wk_mal + obs_mal + twww_mal + tr_mal,
+        benign_duplicates_removed=sm_dup + hn_dup + wk_dup + obs_dup + twww_dup + tr_dup,
+        benign_overlap_removed=sm_ov + hn_ov + wk_ov + obs_ov + twww_ov + tr_ov,
         benign_sampled=len(benign_sample),
         benign_with_deep_paths=benign_deep_paths,
         benign_with_query_params=benign_query_params,
@@ -743,6 +791,198 @@ def prepare_dataset(
         stats.benign_with_query_params,
     )
     return stats
+
+
+def augment_train_with_root_variants(
+    *,
+    processed_dir: Path = PROCESSED_DATASETS_DIR,
+    raw_dir: Path = RAW_DATASETS_DIR,
+    max_tranco_www: int = 800,
+    max_observed_roots: int = 400,
+    max_dotted_docs: int = 250,
+    seed: int = RANDOM_SEED,
+) -> dict[str, int]:
+    """Balance train.csv with www./subdomain homepages and dotted docs while keeping test.csv untouched."""
+    train_path = processed_dir / "train.csv"
+    test_path = processed_dir / "test.csv"
+    train_df = pd.read_csv(train_path)
+    test_df = pd.read_csv(test_path)
+
+    test_groups = set(test_df["group"].astype(str))
+    # Remove any prior augmentation rows so repeated calls remain idempotent.
+    base_train = train_df[
+        ~train_df["source"].isin(
+            ["tranco_www_root", "observed_benign_root", "sphinx_dotted_docs", "phishing_db_balance"]
+        )
+    ].copy()
+    seen_urls = set(base_train["url"].astype(str)) | set(test_df["url"].astype(str))
+
+    benign_extra: list[dict[str, object]] = []
+    tranco_benign = base_train[
+        (base_train["label"] == 0) & (base_train["source"] == "tranco_top_1m")
+    ]
+    www_count = 0
+    for _, row in tranco_benign.iterrows():
+        url_str = str(row["url"])
+        host_str = str(row["hostname"]).lower()
+        if not url_str.startswith("https://") or host_str.startswith("www."):
+            continue
+        norm = validate_and_normalize_url(f"https://www.{url_str[len('https://'):]}")
+        grp = _registrable_domain_group(norm.hostname, norm.is_ip_hostname)
+        if grp in test_groups or grp in EXCLUDED_EVAL_GROUPS or norm.normalized_url in seen_urls:
+            continue
+        seen_urls.add(norm.normalized_url)
+        rec: dict[str, object] = {
+            "url": norm.normalized_url,
+            "hostname": norm.hostname,
+            "group": grp,
+            "label": 0,
+            "source": "tranco_www_root",
+        }
+        rec.update(extract_features_from_normalized(norm).features)
+        benign_extra.append(rec)
+        www_count += 1
+        if www_count >= max_tranco_www:
+            break
+
+    observed_sub = base_train[
+        (base_train["label"] == 0)
+        & (
+            base_train["source"].isin(
+                ["public_sitemaps", "dev_and_academic_apis", "wikipedia_extlinks"]
+            )
+        )
+    ]
+    obs_count = 0
+    for host in observed_sub["hostname"].drop_duplicates():
+        host_str = str(host)
+        if host_str.count(".") < 2:
+            continue
+        try:
+            norm = validate_and_normalize_url(f"https://{host_str}/")
+        except URLValidationError:
+            continue
+        grp = _registrable_domain_group(norm.hostname, norm.is_ip_hostname)
+        if grp in test_groups or grp in EXCLUDED_EVAL_GROUPS or norm.normalized_url in seen_urls:
+            continue
+        seen_urls.add(norm.normalized_url)
+        rec = {
+            "url": norm.normalized_url,
+            "hostname": norm.hostname,
+            "group": grp,
+            "label": 0,
+            "source": "observed_benign_root",
+        }
+        rec.update(extract_features_from_normalized(norm).features)
+        benign_extra.append(rec)
+        obs_count += 1
+        if obs_count >= max_observed_roots:
+            break
+
+    # Include verified dotted technical/reference HTTPS URLs (e.g. Sphinx/Wikipedia links)
+    # so clean deep `.html` module documentation paths are not underrepresented.
+    doc_candidates: list[str] = []
+    sphinx_path = raw_dir / "sphinx_sitemaps_urls.txt"
+    if sphinx_path.exists():
+        doc_candidates.extend(
+            sphinx_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        )
+    wiki_path = raw_dir / "wikipedia_extlinks.txt"
+    if wiki_path.exists():
+        doc_candidates.extend(
+            wiki_path.read_text(encoding="utf-8", errors="ignore").splitlines()
+        )
+    doc_rng = random.Random(seed + 1)
+    doc_rng.shuffle(doc_candidates)
+    doc_count = 0
+    domain_doc_counts: dict[str, int] = {}
+    for raw in doc_candidates:
+        candidate = raw.strip()
+        if not candidate or candidate.startswith("#"):
+            continue
+        try:
+            norm = validate_and_normalize_url(candidate)
+        except URLValidationError:
+            continue
+        if not norm.normalized_url.startswith("https://"):
+            continue
+        if "archive.org" in norm.hostname or norm.normalized_url.count(".") < 4:
+            continue
+        if len(norm.path) <= 1:
+            continue
+        grp = _registrable_domain_group(norm.hostname, norm.is_ip_hostname)
+        if grp in test_groups or grp in EXCLUDED_EVAL_GROUPS or norm.normalized_url in seen_urls:
+            continue
+        if domain_doc_counts.get(grp, 0) >= 100:
+            continue
+        feats = extract_features_from_normalized(norm).features
+        if feats["suspicious_keyword_count"] > 0 or feats["brand_impersonation_host"] > 0:
+            continue
+        seen_urls.add(norm.normalized_url)
+        domain_doc_counts[grp] = domain_doc_counts.get(grp, 0) + 1
+        rec = {
+            "url": norm.normalized_url,
+            "hostname": norm.hostname,
+            "group": grp,
+            "label": 0,
+            "source": "sphinx_dotted_docs",
+        }
+        rec.update(feats)
+        benign_extra.append(rec)
+        doc_count += 1
+        if doc_count >= max_dotted_docs:
+            break
+
+    benign_groups = set(base_train[base_train["label"] == 0]["group"].astype(str)) | {
+        str(r["group"]) for r in benign_extra
+    }
+    phish_lines = (raw_dir / "phishing_db_active.txt").read_text(
+        encoding="utf-8", errors="ignore"
+    ).splitlines()
+    rng = random.Random(seed)
+    rng.shuffle(phish_lines)
+
+    phish_extra: list[dict[str, object]] = []
+    for raw in phish_lines:
+        candidate = raw.strip()
+        if not candidate or candidate.startswith("#"):
+            continue
+        try:
+            norm = validate_and_normalize_url(candidate)
+        except URLValidationError:
+            continue
+        grp = _registrable_domain_group(norm.hostname, norm.is_ip_hostname)
+        if (
+            grp in test_groups
+            or grp in EXCLUDED_EVAL_GROUPS
+            or grp in benign_groups
+            or norm.normalized_url in seen_urls
+        ):
+            continue
+        seen_urls.add(norm.normalized_url)
+        rec = {
+            "url": norm.normalized_url,
+            "hostname": norm.hostname,
+            "group": grp,
+            "label": 1,
+            "source": "phishing_db_balance",
+        }
+        rec.update(extract_features_from_normalized(norm).features)
+        phish_extra.append(rec)
+        if len(phish_extra) >= len(benign_extra):
+            break
+
+    augmented_train = pd.concat(
+        [base_train, pd.DataFrame(benign_extra + phish_extra)], ignore_index=True
+    )
+    assert len(set(augmented_train["group"].astype(str)) & test_groups) == 0
+    augmented_train.to_csv(train_path, index=False)
+    return {
+        "train_rows": int(len(augmented_train)),
+        "benign_added": int(len(benign_extra)),
+        "phishing_added": int(len(phish_extra)),
+        "test_rows_untouched": int(len(test_df)),
+    }
 
 
 if __name__ == "__main__":

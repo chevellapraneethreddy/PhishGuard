@@ -15,6 +15,14 @@ import {
   setStoredAdminApiKey,
   validateApiBaseUrl,
 } from "../frontend/src/api.ts";
+import {
+  formatDecisionSource,
+  formatDisplayUrl,
+  formatRiskScore,
+  formatTimestamp,
+  getVerdictPillClass,
+  normalizeVerdict,
+} from "../frontend/src/scanFormat.ts";
 
 test("dashboard authGate blocks protected fetches when auth is enabled without an admin key", () => {
   const healthAuthed = {
@@ -141,4 +149,35 @@ test("api.ts supports Docker same-origin relative paths and rejects malformed UR
   assert.equal(calls[0].url, "/health");
   assert.equal(calls[1].url, "/api/v1/stats/overview");
   assert.equal(calls[1].headers["X-API-Key"], "admin-secret-999");
+});
+
+test("scanFormat.ts formats valid scan rows and handles missing/malformed API fields safely", () => {
+  assert.equal(normalizeVerdict("PHISHING"), "phishing");
+  assert.equal(normalizeVerdict("legitimate"), "legitimate");
+  assert.equal(normalizeVerdict(undefined), "unknown");
+  assert.equal(normalizeVerdict("unexpected"), "unknown");
+
+  assert.equal(getVerdictPillClass("suspicious"), "pill pill-suspicious");
+  assert.equal(getVerdictPillClass("bad-value"), "pill pill-neutral");
+
+  assert.equal(formatRiskScore(0.9898), "99.0%");
+  assert.equal(formatRiskScore(0.0858), "8.6%");
+  assert.equal(formatRiskScore(1.4), "100.0%");
+  assert.equal(formatRiskScore(-0.2), "0.0%");
+  assert.equal(formatRiskScore(undefined), "N/A");
+  assert.equal(formatRiskScore(Number.NaN), "N/A");
+  assert.equal(formatRiskScore("not-a-number"), "N/A");
+
+  assert.equal(formatDecisionSource("ml_model", false), "ML Model");
+  assert.equal(formatDecisionSource("ml_model", true), "ML Model (cached)");
+  assert.equal(formatDecisionSource("ml_model+weak_signal_guard", false), "ML + Weak-Signal Guard");
+  assert.equal(formatDecisionSource("allow_list", false), "Allow List");
+  assert.equal(formatDecisionSource(null, false), "Unknown");
+
+  assert.equal(formatDisplayUrl("", "https://www.wikipedia.org/"), "https://www.wikipedia.org/");
+  assert.equal(formatDisplayUrl(null, null), "Unknown URL");
+
+  assert.equal(formatTimestamp(null), "Unknown");
+  assert.equal(formatTimestamp("invalid-date"), "Unknown");
+  assert.notEqual(formatTimestamp("2027-01-01T09:00:00Z"), "Unknown");
 });

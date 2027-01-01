@@ -125,7 +125,7 @@ def create_app(
     app.add_middleware(
         CORSMiddleware,
         allow_origins=list(runtime_settings.cors_origins),
-        allow_origin_regex=r"^chrome-extension://[a-z0-9-]+$",
+        allow_origin_regex=runtime_settings.extension_origin_regex,
         allow_credentials=False,
         allow_methods=["GET", "POST", "PATCH", "DELETE", "OPTIONS"],
         allow_headers=["Content-Type", "Accept", "X-API-Key", "Authorization"],

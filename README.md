@@ -115,6 +115,42 @@ Open `http://127.0.0.1:5173`. If backend authentication is enabled, enter your `
 
 ---
 
+## 6A. Production Deployment on Render (Free Tier)
+
+PhishGuard includes a [`render.yaml`](render.yaml) Blueprint and [`.python-version`](.python-version) (`3.12.8`) for deploying two separate Free-tier services from `main`:
+
+1. **`phishguard-api` (Render Web Service — Python, Free):**
+   - **Build Command:** `pip install -r requirements.txt`
+   - **Start Command:** `uvicorn backend.app.main:app --host 0.0.0.0 --port $PORT`
+   - **Health Check Path:** `/ready`
+   - **Database:** `PHISHGUARD_DATABASE_URL=sqlite:////tmp/phishguard.db` *(ephemeral)*
+   - **Trusted Proxies:** `PHISHGUARD_TRUSTED_PROXIES=""` *(fail-safe default because Render does not publish static inbound reverse-proxy IP ranges; ignores untrusted `X-Forwarded-For` headers)*
+   - **Manual Secrets (`sync: false`):** Set strong random `PHISHGUARD_API_KEY` and `PHISHGUARD_ADMIN_API_KEY` in the Render Dashboard.
+
+2. **`phishguard-dashboard` (Render Static Site — Free):**
+   - **Root Directory:** `frontend`
+   - **Build Command:** `npm ci && npm run build`
+   - **Publish Directory:** `dist`
+   - **SPA Rewrite:** `/*` → `/index.html`
+
+### Post-Creation Wiring Steps (Render Free)
+
+1. Deploy `phishguard-api` first and set `PHISHGUARD_API_KEY` and `PHISHGUARD_ADMIN_API_KEY`.
+2. Copy the assigned HTTPS backend URL (e.g., `https://<your-api>.onrender.com`) into `phishguard-dashboard` → **Environment** → `VITE_API_BASE_URL`, then trigger **Manual Deploy / Rebuild** on the Static Site so Vite bundles the hosted backend URL.
+3. Copy the assigned HTTPS Static Site origin (e.g., `https://<your-dashboard>.onrender.com`) into `phishguard-api` → **Environment** → `PHISHGUARD_CORS_ORIGINS` (exact origin only, no trailing slash).
+4. *(Optional)* Set `PHISHGUARD_EXTENSION_ID` on `phishguard-api` to restrict extension CORS to your exact published Chrome extension ID.
+5. Verify `/health` and `/ready` over HTTPS (`curl https://<your-api>.onrender.com/ready`).
+6. In the Chrome extension popup → **Backend & Protection Settings**, set **PhishGuard API Base URL** to `https://<your-api>.onrender.com`, enter `PHISHGUARD_API_KEY`, click **Save**, and approve Chrome's optional `https://<your-api>.onrender.com/*` host permission prompt.
+
+### Render Free-Tier Limitations
+
+- **Ephemeral SQLite Storage:** Render Free has no persistent disk. `sqlite:////tmp/phishguard.db` is wiped whenever the service restarts, redeploys, or spins down.
+- **Cold-Start Sleep:** Free Web Services spin down after ~15 minutes without traffic; the first request after sleep can take ~30–60 seconds while Python and the ML model start (extension link clicks time out after 5s and fail open with an offline prompt until awake).
+- **Rate-Limiting Trade-Off with `PHISHGUARD_TRUSTED_PROXIES=""`:** Because Render does not publish static incoming reverse-proxy CIDRs, keeping `PHISHGUARD_TRUSTED_PROXIES` empty prevents `X-Forwarded-For` spoofing completely, at the cost that external visitors sharing the same Render edge proxy IP share one rate-limit bucket (increase `PHISHGUARD_RATE_LIMIT_REQUESTS` if shared-edge `429` throttling occurs under legitimate traffic).
+- **Troubleshooting Render CORS / Auth:** Never put backend secrets in `VITE_*` variables. If the dashboard shows a CORS or `503` error, confirm `PHISHGUARD_CORS_ORIGINS` matches the exact `https://...` dashboard origin and placeholder API keys have been replaced.
+
+---
+
 ## 7. Safe Model Retraining & Promotion Workflow
 
 Retraining incorporates **only** administrator-confirmed false positives (`status == "resolved_allowlisted"`) from SQLite, excludes any domain overlapping `test.csv`, validates with 5-fold `StratifiedGroupKFold`, and saves candidates separately without overwriting production artifacts:
@@ -144,6 +180,7 @@ Retraining incorporates **only** administrator-confirmed false positives (`statu
 ```bash
 pytest -v
 node --test tests/extension.test.mjs
+node --test tests/dashboard_auth.test.mjs
 cd frontend && npm run build
 ```
 

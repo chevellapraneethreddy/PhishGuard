@@ -380,3 +380,57 @@ def test_ready_and_get_client_ip_skip_dns_when_forwarded_header_absent(
         h = client.get("/health")
         assert h.status_code == 200
         assert h.json()["status"] == "ok"
+
+
+def test_render_runtime_defaults_and_extension_origin_pinning(
+    temp_db_url: str, monkeypatch
+) -> None:
+    """Render runtime defaults to /tmp SQLite, fail-closed CORS, and supports extension ID pinning."""
+    from backend.app.config import get_settings
+
+    monkeypatch.setenv("RENDER", "true")
+    monkeypatch.delenv("PHISHGUARD_DATABASE_URL", raising=False)
+    monkeypatch.delenv("PHISHGUARD_CORS_ORIGINS", raising=False)
+    monkeypatch.delenv("PHISHGUARD_TRUSTED_PROXIES", raising=False)
+    monkeypatch.setenv("PHISHGUARD_EXTENSION_ID", "abcdefghijklmnopabcdefghijklmnop")
+
+    render_settings = get_settings()
+    assert render_settings.database_url == "sqlite:////tmp/phishguard.db"
+    assert render_settings.cors_origins == ()
+    assert render_settings.trusted_proxies == ()
+    assert (
+        render_settings.extension_origin_regex
+        == r"^chrome-extension://abcdefghijklmnopabcdefghijklmnop$"
+    )
+
+    monkeypatch.setenv("PHISHGUARD_CORS_ORIGINS", "https://phishguard-dashboard.onrender.com")
+    configured_settings = Settings(
+        database_url=temp_db_url,
+        model_path=MODELS_DIR / "phishing_rf_v1.joblib",
+        model_config_path=MODELS_DIR / "model_config.json",
+        auth_enabled=False,
+        cors_origins=("https://phishguard-dashboard.onrender.com",),
+        extension_origin_regex=r"^chrome-extension://abcdefghijklmnopabcdefghijklmnop$",
+    )
+    app = create_app(settings=configured_settings)
+    with TestClient(app) as client:
+        ok_cors = client.options(
+            "/api/v1/check",
+            headers={
+                "Origin": "chrome-extension://abcdefghijklmnopabcdefghijklmnop",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert (
+            ok_cors.headers.get("access-control-allow-origin")
+            == "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+        )
+
+        other_ext = client.options(
+            "/api/v1/check",
+            headers={
+                "Origin": "chrome-extension://zzzzzzzzzzzzzzzzzzzzzzzzzzzzzzzz",
+                "Access-Control-Request-Method": "POST",
+            },
+        )
+        assert other_ext.headers.get("access-control-allow-origin") is None

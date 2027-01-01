@@ -46,6 +46,7 @@ def generate_reasons(
     risk_score: float,
     ml_risk_score: float | None = None,
     ip_policy_applied: bool = False,
+    weak_signal_capped: bool = False,
     local_contributions: dict[str, float] | None = None,
     feature_importances: dict[str, float] | None = None,
     benign_stats: dict[str, dict[str, float]] | None = None,
@@ -155,6 +156,14 @@ def generate_reasons(
             (
                 0.55,
                 "[Heuristic] Uses unencrypted HTTP instead of HTTPS.",
+            )
+        )
+
+    if weak_signal_capped and ml_risk_score is not None:
+        heuristic_reasons.append(
+            (
+                0.90,
+                f"[Policy Guard] Held below phishing threshold ({ml_risk_score:.4f} -> {risk_score:.4f}) because only isolated weak signals (short path/entropy/vowel ratio) appeared without domain, brand, keyword, IP, or TLD risks.",
             )
         )
 

@@ -11,11 +11,11 @@ from backend.app.config import MODELS_DIR
 from backend.app.ml.predictor import PhishingPredictor
 
 
-class _LowRiskStubModel:
-    """Test double that always predicts 1% phishing risk to verify independent IP policy."""
+class _HighRiskCleanStubModel:
+    """Test double simulating high probability from isolated weak features."""
 
     def predict_proba(self, rows):
-        return np.tile(np.array([[0.99, 0.01]]), (len(rows), 1))
+        return np.tile(np.array([[0.15, 0.85]]), (len(rows), 1))
 
 
 def test_model_artifacts_exist_and_load() -> None:
@@ -56,47 +56,86 @@ def test_model_distinguishes_legitimate_and_phishing_samples() -> None:
     assert len(benign.reasons) >= 1
 
 
+class _LowRiskStubModel:
+    """Test double that always predicts 1% phishing risk to verify independent IP policy."""
+
+    def predict_proba(self, rows):
+        return np.tile(np.array([[0.99, 0.01]]), (len(rows), 1))
+
+
 @pytest.mark.parametrize(
     "url",
     [
+        "https://www.wikipedia.org/",
+        "https://en.wikipedia.org/",
+        "https://docs.python.org/",
+        "https://www.python.org/",
         "https://docs.python.org/3/library/urllib.parse.html",
         "https://github.com/",
+        "https://docs.github.com/",
+        "https://developer.mozilla.org/",
         "https://developer.mozilla.org/en-US/docs/Web/JavaScript",
+        "https://www.postgresql.org/",
+        "https://www.cloudflare.com/",
+        "https://docs.docker.com/",
     ],
 )
 def test_legitimate_target_urls_classified_legitimate(url: str) -> None:
-    """Out-of-sample legitimate documentation and developer URLs classify as legitimate."""
+    """Out-of-sample legitimate domains, homepages, and documentation URLs classify as legitimate."""
     predictor = PhishingPredictor(
         model_path=MODELS_DIR / "phishing_rf_v1.joblib",
         config_path=MODELS_DIR / "model_config.json",
     )
     result = predictor.predict(url)
-    assert result.verdict == "legitimate"
+    assert result.verdict == "legitimate", f"Got {result.verdict} ({result.risk_score}) for {url}: {result.reasons}"
     assert any(
-        r.startswith("[Model Feature]") or r.startswith("[Heuristic]")
+        r.startswith("[Model Contribution]") or r.startswith("[Heuristic]")
         for r in result.reasons
     )
 
 
-def test_www_python_org_suspicious_regression() -> None:
-    """Documented regression test for https://www.python.org/ current suspicious score.
-
-    Root cause investigated: Tranco Top-1M supplies bare root domains without 'www.'
-    while Phishing.Database contains short 'www.' / subdomained URLs (99 benign vs.
-    341 phishing training rows with subdomain_count == 1 and url_length < 30).
-    Consequently, short single-subdomain homepages currently fall in the suspicious
-    band (0.40 <= score < 0.70) rather than legitimate, though not phishing.
-    """
+def test_weak_signal_guard_blocks_isolated_weak_phishing_verdict() -> None:
+    """Clean HTTPS homepages cannot be auto-classified phishing from isolated weak signals alone."""
     predictor = PhishingPredictor(
         model_path=MODELS_DIR / "phishing_rf_v1.joblib",
         config_path=MODELS_DIR / "model_config.json",
     )
-    result = predictor.predict("https://www.python.org/")
-    assert result.verdict == "suspicious"
-    assert 0.40 <= result.risk_score < 0.70
-    assert result.features["subdomain_count"] == 1.0
-    assert result.features["url_length"] == 23.0
-    assert any("Combined model probability" in r for r in result.reasons)
+    predictor.model = _HighRiskCleanStubModel()
+
+    clean_root = predictor.predict("https://www.northwind.example/")
+    assert clean_root.verdict == "suspicious"
+    assert clean_root.decision_source == "ml_model+weak_signal_guard"
+    assert clean_root.risk_score < predictor.phishing_threshold
+    assert any("Policy Guard" in r for r in clean_root.reasons)
+
+    # Strong phishing indicators must NOT be downgraded by the weak-signal guard
+    phish = predictor.predict("http://paypa1-secure.example.com/login")
+    assert phish.verdict == "phishing"
+    assert phish.decision_source == "ml_model"
+
+
+@pytest.mark.parametrize(
+    ("url", "expected_verdict"),
+    [
+        ("http://paypa1-secure.example.com/login", "phishing"),
+        ("http://rnicrosoft-auth.example.com/verify", "phishing"),
+        ("https://telegramls.com/login", "phishing"),
+        ("http://amaz0n-billing.example.org/update", "phishing"),
+        ("https://login-paypal-verify.xyz/auth", "phishing"),
+        ("https://198.51.100.10/", "suspicious"),
+    ],
+)
+def test_controlled_phishing_and_suspicious_urls_preserved(
+    url: str, expected_verdict: str
+) -> None:
+    """Controlled brand impersonation, typosquatting, suspicious TLD, and IP URLs stay flagged."""
+    predictor = PhishingPredictor(
+        model_path=MODELS_DIR / "phishing_rf_v1.joblib",
+        config_path=MODELS_DIR / "model_config.json",
+    )
+    result = predictor.predict(url)
+    assert result.verdict == expected_verdict
+    assert len(result.reasons) >= 1
 
 
 @pytest.mark.parametrize(

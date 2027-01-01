@@ -10,7 +10,12 @@ from pathlib import Path
 import joblib
 import numpy as np
 import pandas as pd
-from sklearn.ensemble import GradientBoostingClassifier
+from sklearn.ensemble import (
+    ExtraTreesClassifier,
+    GradientBoostingClassifier,
+    HistGradientBoostingClassifier,
+    VotingClassifier,
+)
 from sklearn.metrics import (
     accuracy_score,
     confusion_matrix,
@@ -19,29 +24,119 @@ from sklearn.metrics import (
     recall_score,
     roc_auc_score,
 )
-from sklearn.model_selection import StratifiedGroupKFold, cross_validate
+from sklearn.model_selection import StratifiedGroupKFold, cross_val_predict, cross_validate
 
 from backend.app.config import MODELS_DIR, PROCESSED_DATASETS_DIR
 from backend.app.ml.features import FEATURE_NAMES
 
 logger = logging.getLogger(__name__)
 
-MODEL_VERSION = "gb-day2-v2.0.0"
+MODEL_VERSION = "gb-ensemble-v2.2.0"
 RANDOM_SEED = 42
-DEFAULT_PHISHING_THRESHOLD = 0.70
-DEFAULT_SUSPICIOUS_THRESHOLD = 0.40
+DEFAULT_PHISHING_THRESHOLD = 0.62
+DEFAULT_SUSPICIOUS_THRESHOLD = 0.42
 
 
-def _build_classifier(seed: int = RANDOM_SEED) -> GradientBoostingClassifier:
-    """Construct the CV-selected Day 2 GradientBoostingClassifier."""
-    return GradientBoostingClassifier(
-        n_estimators=300,
-        learning_rate=0.08,
-        max_depth=4,
-        min_samples_leaf=5,
-        subsample=0.85,
-        random_state=seed,
+def _build_classifier(seed: int = RANDOM_SEED) -> VotingClassifier:
+    """Construct the CV-selected soft-voting ensemble classifier."""
+    return VotingClassifier(
+        estimators=[
+            (
+                "gb",
+                GradientBoostingClassifier(
+                    n_estimators=500,
+                    learning_rate=0.05,
+                    max_depth=5,
+                    min_samples_leaf=5,
+                    subsample=0.85,
+                    random_state=seed,
+                ),
+            ),
+            (
+                "hgb",
+                HistGradientBoostingClassifier(
+                    max_iter=550,
+                    learning_rate=0.045,
+                    max_leaf_nodes=63,
+                    min_samples_leaf=15,
+                    l2_regularization=2.0,
+                    random_state=seed,
+                ),
+            ),
+            (
+                "et",
+                ExtraTreesClassifier(
+                    n_estimators=250,
+                    max_depth=24,
+                    min_samples_leaf=1,
+                    max_features="sqrt",
+                    random_state=seed,
+                ),
+            ),
+        ],
+        voting="soft",
+        weights=[3, 2, 2],
     )
+
+
+def _describe_classifier() -> tuple[str, dict[str, object]]:
+    """Return human-readable algorithm name and hyperparameter summary for config metadata."""
+    return (
+        "VotingClassifier (GradientBoosting + HistGradientBoosting + ExtraTrees)",
+        {
+            "voting": "soft",
+            "weights": [3, 2, 2],
+            "gb": {
+                "n_estimators": 500,
+                "learning_rate": 0.05,
+                "max_depth": 5,
+                "min_samples_leaf": 5,
+                "subsample": 0.85,
+            },
+            "hgb": {
+                "max_iter": 550,
+                "learning_rate": 0.045,
+                "max_leaf_nodes": 63,
+                "min_samples_leaf": 15,
+                "l2_regularization": 2.0,
+            },
+            "et": {
+                "n_estimators": 250,
+                "max_depth": 24,
+                "min_samples_leaf": 1,
+                "max_features": "sqrt",
+            },
+        },
+    )
+
+
+def _extract_feature_importances(model: object, feature_cols: list[str]) -> dict[str, float]:
+    """Extract normalized feature importances from single estimators or soft-voting ensembles."""
+    if hasattr(model, "feature_importances_"):
+        raw = np.asarray(model.feature_importances_, dtype=float)
+    elif hasattr(model, "estimators_"):
+        weights = list(getattr(model, "weights", None) or [1.0] * len(model.estimators_))
+        weighted_sum = np.zeros(len(feature_cols), dtype=float)
+        total_weight = 0.0
+        for est, w in zip(model.estimators_, weights, strict=True):
+            if hasattr(est, "feature_importances_"):
+                imp = np.asarray(est.feature_importances_, dtype=float)
+                imp_sum = float(imp.sum())
+                if imp_sum > 0.0:
+                    imp = imp / imp_sum
+                weighted_sum += float(w) * imp
+                total_weight += float(w)
+        raw = weighted_sum / total_weight if total_weight > 0.0 else weighted_sum
+    else:
+        raw = np.zeros(len(feature_cols), dtype=float)
+
+    total = float(raw.sum())
+    if total > 0.0:
+        raw = raw / total
+    return {
+        name: round(float(imp), 6)
+        for name, imp in zip(feature_cols, raw, strict=True)
+    }
 
 
 def _compute_benign_stats(train_df: pd.DataFrame) -> dict[str, dict[str, float]]:
@@ -81,6 +176,57 @@ def _run_group_cv(train_df: pd.DataFrame, feature_cols: list[str], seed: int) ->
     }
 
 
+def _tune_thresholds_on_cv(
+    train_df: pd.DataFrame,
+    feature_cols: list[str],
+    seed: int,
+) -> tuple[float, float, dict[str, object]]:
+    """Select phishing and suspicious thresholds strictly via train-only 5-fold group CV."""
+    cv = StratifiedGroupKFold(n_splits=5, shuffle=True, random_state=seed)
+    x_tr = train_df[feature_cols].astype(float)
+    y_tr = train_df["label"].astype(int)
+    oof_probs = cross_val_predict(
+        _build_classifier(seed),
+        x_tr,
+        y_tr,
+        groups=train_df["group"],
+        cv=cv,
+        method="predict_proba",
+        n_jobs=-1,
+    )[:, 1]
+
+    best_thr = DEFAULT_PHISHING_THRESHOLD
+    best_f1 = -1.0
+    sweep: list[dict[str, float]] = []
+    for thr in (0.50, 0.55, 0.58, 0.60, 0.62, 0.65, 0.70):
+        y_hat = (oof_probs >= thr).astype(int)
+        tn, fp, fn, tp = confusion_matrix(y_tr, y_hat, labels=[0, 1]).ravel()
+        f1 = float(f1_score(y_tr, y_hat, zero_division=0))
+        prec = float(precision_score(y_tr, y_hat, zero_division=0))
+        rec = float(recall_score(y_tr, y_hat, zero_division=0))
+        fpr = float(fp / (fp + tn)) if (fp + tn) else 0.0
+        sweep.append(
+            {
+                "threshold": thr,
+                "precision": round(prec, 4),
+                "recall": round(rec, 4),
+                "f1_score": round(f1, 4),
+                "false_positive_rate": round(fpr, 4),
+            }
+        )
+        # Maximize CV F1 while keeping CV FPR <= 0.10 to protect legitimate sites.
+        if fpr <= 0.10 and f1 > best_f1:
+            best_f1 = f1
+            best_thr = thr
+
+    if best_f1 < 0.0:
+        best_entry = max(sweep, key=lambda item: item["f1_score"])
+        best_thr = float(best_entry["threshold"])
+
+    suspicious_thr = round(max(0.40, best_thr - 0.20), 2)
+    return best_thr, suspicious_thr, {"cv_threshold_sweep": sweep}
+
+
 def train_and_evaluate(
     processed_dir: Path = PROCESSED_DATASETS_DIR,
     models_dir: Path = MODELS_DIR,
@@ -99,13 +245,16 @@ def train_and_evaluate(
 
     feature_cols = list(FEATURE_NAMES)
     cv_metrics = _run_group_cv(train_df, feature_cols, seed)
+    phishing_thr, suspicious_thr, cv_tuning = _tune_thresholds_on_cv(train_df, feature_cols, seed)
     logger.info(
-        "5-fold train group CV -> Precision: %.4f | Recall: %.4f | F1: %.4f (+/- %.4f) | ROC-AUC: %.4f",
+        "5-fold train group CV -> Precision: %.4f | Recall: %.4f | F1: %.4f (+/- %.4f) | ROC-AUC: %.4f | Tuned thresholds: susp=%.2f phish=%.2f",
         cv_metrics["precision_mean"],
         cv_metrics["recall_mean"],
         cv_metrics["f1_mean"],
         cv_metrics["f1_std"],
         cv_metrics["roc_auc_mean"],
+        suspicious_thr,
+        phishing_thr,
     )
 
     x_train = train_df[feature_cols].astype(float)
@@ -116,17 +265,19 @@ def train_and_evaluate(
     model = _build_classifier(seed)
     model.fit(x_train, y_train)
 
-    y_pred = model.predict(x_test)
     y_prob = model.predict_proba(x_test)[:, 1]
+    y_pred = (y_prob >= phishing_thr).astype(int)
 
     cm = confusion_matrix(y_test, y_pred, labels=[0, 1])
     tn, fp, fn, tp = (int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1]))
+    fpr = round(float(fp / (fp + tn)), 4) if (fp + tn) else 0.0
 
     metrics = {
         "accuracy": round(float(accuracy_score(y_test, y_pred)), 4),
         "precision": round(float(precision_score(y_test, y_pred, zero_division=0)), 4),
         "recall": round(float(recall_score(y_test, y_pred, zero_division=0)), 4),
         "f1_score": round(float(f1_score(y_test, y_pred, zero_division=0)), 4),
+        "false_positive_rate": fpr,
         "roc_auc": round(float(roc_auc_score(y_test, y_prob)), 4),
         "confusion_matrix": {
             "labels": ["benign (0)", "phishing (1)"],
@@ -140,35 +291,28 @@ def train_and_evaluate(
         "train_samples": int(len(y_train)),
     }
 
-    importances = {
-        name: round(float(imp), 6)
-        for name, imp in zip(feature_cols, model.feature_importances_, strict=True)
-    }
+    importances = _extract_feature_importances(model, feature_cols)
+    algorithm_name, hyperparameters = _describe_classifier()
     benign_stats = _compute_benign_stats(train_df)
 
     models_dir.mkdir(parents=True, exist_ok=True)
     model_path = models_dir / "phishing_rf_v1.joblib"
     config_path = models_dir / "model_config.json"
 
-    joblib.dump(model, model_path)
+    joblib.dump(model, model_path, compress=3)
 
     config_payload: dict[str, object] = {
         "model_version": MODEL_VERSION,
-        "algorithm": "GradientBoostingClassifier",
+        "algorithm": algorithm_name,
         "trained_at_utc": datetime.now(timezone.utc).isoformat(),
         "random_seed": seed,
         "feature_names": feature_cols,
-        "hyperparameters": {
-            "n_estimators": 300,
-            "learning_rate": 0.08,
-            "max_depth": 4,
-            "min_samples_leaf": 5,
-            "subsample": 0.85,
-        },
+        "hyperparameters": hyperparameters,
         "thresholds": {
-            "phishing": DEFAULT_PHISHING_THRESHOLD,
-            "suspicious": DEFAULT_SUSPICIOUS_THRESHOLD,
+            "phishing": phishing_thr,
+            "suspicious": suspicious_thr,
         },
+        "cv_tuning": cv_tuning,
         "feature_importances": importances,
         "benign_training_stats": benign_stats,
         "cv_metrics": cv_metrics,

@@ -116,8 +116,9 @@ def test_retraining_filters_unapproved_feedback_and_prevents_test_leakage(
     assert (cand_dir / "model_config.json").exists()
 
     # Active production config must remain untouched until explicit promotion
+    expected_active = json.loads((MODELS_DIR / "model_config.json").read_text(encoding="utf-8"))["model_version"]
     active_cfg = json.loads((models_dir / "model_config.json").read_text(encoding="utf-8"))
-    assert active_cfg["model_version"] == "gb-day2-v2.0.0"
+    assert active_cfg["model_version"] == expected_active
 
 
 def test_promotion_requires_approval_and_blocks_regressing_candidate(
@@ -165,14 +166,15 @@ def test_promotion_requires_approval_and_blocks_regressing_candidate(
     cand_cfg["retraining_audit"]["rejection_reason"] = None
     cand_cfg_path.write_text(json.dumps(cand_cfg, indent=2), encoding="utf-8")
 
+    expected_active = json.loads((MODELS_DIR / "model_config.json").read_text(encoding="utf-8"))["model_version"]
     promoted = promote_candidate(
         candidate_version="gb-cand-gate",
         approved=True,
         models_dir=models_dir,
     )
     assert promoted["promoted_version"] == "gb-cand-gate"
-    assert promoted["archived_previous_version"] == "gb-day2-v2.0.0"
-    assert (models_dir / "archive" / "gb-day2-v2.0.0" / "model.joblib").exists()
+    assert promoted["archived_previous_version"] == expected_active
+    assert (models_dir / "archive" / expected_active / "model.joblib").exists()
 
     new_active_cfg = json.loads((models_dir / "model_config.json").read_text(encoding="utf-8"))
     assert new_active_cfg["model_version"] == "gb-cand-gate"

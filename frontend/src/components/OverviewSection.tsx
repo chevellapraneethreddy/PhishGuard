@@ -1,6 +1,14 @@
 import { useState } from "react";
 import { Search } from "lucide-react";
 import { checkUrl } from "../api";
+import {
+  formatDecisionSource,
+  formatDisplayUrl,
+  formatRiskScore,
+  formatTimestamp,
+  getVerdictPillClass,
+  normalizeVerdict,
+} from "../scanFormat";
 import type { OverviewStatsResponse, URLCheckResponse } from "../types";
 
 interface Props {
@@ -125,15 +133,16 @@ export function OverviewSection({ apiBaseUrl, stats, loading, onScanComplete }: 
             }}
           >
             <div style={{ display: "flex", gap: 10, alignItems: "center", marginBottom: 6 }}>
-              <span className={`pill pill-${quickResult.verdict}`}>{quickResult.verdict}</span>
-              <strong>Risk: {(quickResult.risk_score * 100).toFixed(1)}%</strong>
+              <span className={getVerdictPillClass(quickResult.verdict)}>
+                {normalizeVerdict(quickResult.verdict)}
+              </span>
+              <strong>Risk: {formatRiskScore(quickResult.risk_score)}</strong>
               <span style={{ color: "#94a3b8", fontSize: 12 }}>
-                Source: {quickResult.decision_source}
-                {quickResult.cached ? " (cached)" : ""}
+                Source: {formatDecisionSource(quickResult.decision_source, quickResult.cached)}
               </span>
             </div>
             <div className="mono" style={{ marginBottom: 6 }}>
-              {quickResult.normalized_url}
+              {formatDisplayUrl(quickResult.normalized_url, quickResult.url)}
             </div>
             <ul style={{ margin: 0, paddingLeft: 18, fontSize: 12, color: "#cbd5e1" }}>
               {quickResult.reasons.map((r, i) => (
@@ -181,16 +190,15 @@ export function OverviewSection({ apiBaseUrl, stats, loading, onScanComplete }: 
               <tbody>
                 {stats.recent_scans.map((scan) => (
                   <tr key={scan.id}>
-                    <td className="mono">{scan.normalized_url}</td>
+                    <td className="mono">{formatDisplayUrl(scan.normalized_url, scan.url)}</td>
                     <td>
-                      <span className={`pill pill-${scan.verdict}`}>{scan.verdict}</span>
+                      <span className={getVerdictPillClass(scan.verdict)}>
+                        {normalizeVerdict(scan.verdict)}
+                      </span>
                     </td>
-                    <td>{(scan.risk_score * 100).toFixed(1)}%</td>
-                    <td>
-                      {scan.decision_source}
-                      {scan.cached ? " (cached)" : ""}
-                    </td>
-                    <td>{new Date(scan.created_at).toLocaleString()}</td>
+                    <td>{formatRiskScore(scan.risk_score)}</td>
+                    <td>{formatDecisionSource(scan.decision_source, scan.cached)}</td>
+                    <td>{formatTimestamp(scan.created_at)}</td>
                   </tr>
                 ))}
               </tbody>

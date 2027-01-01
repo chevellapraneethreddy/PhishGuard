@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import logging
 from collections.abc import Generator
+from pathlib import Path
 
 from sqlalchemy import Engine, create_engine, text
 from sqlalchemy.orm import DeclarativeBase, Session, sessionmaker
@@ -18,6 +19,14 @@ class Base(DeclarativeBase):
 def create_db_engine(database_url: str) -> Engine:
     """Create a SQLAlchemy engine configured safely for SQLite or standard URLs."""
     connect_args = {"check_same_thread": False} if database_url.startswith("sqlite") else {}
+    if (
+        database_url.startswith("sqlite:///")
+        and ":memory:" not in database_url
+        and "mode=memory" not in database_url
+    ):
+        raw_path = database_url[len("sqlite:///") :].split("?", 1)[0]
+        if raw_path:
+            Path(raw_path).expanduser().parent.mkdir(parents=True, exist_ok=True)
     return create_engine(database_url, connect_args=connect_args, future=True)
 
 

@@ -45,7 +45,10 @@ from backend.app.ml.train import (
     RANDOM_SEED,
     _build_classifier,
     _compute_benign_stats,
+    _describe_classifier,
+    _extract_feature_importances,
     _run_group_cv,
+    _tune_thresholds_on_cv,
 )
 from backend.app.ml.url_validator import URLValidationError, validate_and_normalize_url
 
@@ -108,17 +111,25 @@ class RetrainReport:
     rejection_reason: str | None
 
 
-def _evaluate_model_on_split(model, x_df: pd.DataFrame, y_series: pd.Series, train_len: int) -> dict[str, object]:
-    """Compute held-out test metrics and confusion matrix."""
-    y_pred = model.predict(x_df)
+def _evaluate_model_on_split(
+    model,
+    x_df: pd.DataFrame,
+    y_series: pd.Series,
+    train_len: int,
+    threshold: float = 0.5,
+) -> dict[str, object]:
+    """Compute held-out test metrics and confusion matrix at a given decision threshold."""
     y_prob = model.predict_proba(x_df)[:, 1]
+    y_pred = (y_prob >= threshold).astype(int)
     cm = confusion_matrix(y_series, y_pred, labels=[0, 1])
     tn, fp, fn, tp = (int(cm[0, 0]), int(cm[0, 1]), int(cm[1, 0]), int(cm[1, 1]))
+    fpr = round(float(fp / (fp + tn)), 4) if (fp + tn) else 0.0
     return {
         "accuracy": round(float(accuracy_score(y_series, y_pred)), 4),
         "precision": round(float(precision_score(y_series, y_pred, zero_division=0)), 4),
         "recall": round(float(recall_score(y_series, y_pred, zero_division=0)), 4),
         "f1_score": round(float(f1_score(y_series, y_pred, zero_division=0)), 4),
+        "false_positive_rate": fpr,
         "roc_auc": round(float(roc_auc_score(y_series, y_prob)), 4),
         "confusion_matrix": {
             "labels": ["benign (0)", "phishing (1)"],
@@ -243,6 +254,9 @@ def retrain_candidate(
     ), "Train/test domain leakage detected in retraining!"
 
     cv_metrics = _run_group_cv(augmented_train_df, feature_cols, seed)
+    cand_phish_thr, cand_susp_thr, cv_tuning = _tune_thresholds_on_cv(
+        augmented_train_df, feature_cols, seed
+    )
 
     x_train = augmented_train_df[feature_cols].astype(float)
     y_train = augmented_train_df["label"].astype(int)
@@ -251,7 +265,9 @@ def retrain_candidate(
 
     candidate_model = _build_classifier(seed)
     candidate_model.fit(x_train, y_train)
-    candidate_metrics = _evaluate_model_on_split(candidate_model, x_test, y_test, len(augmented_train_df))
+    candidate_metrics = _evaluate_model_on_split(
+        candidate_model, x_test, y_test, len(augmented_train_df), threshold=cand_phish_thr
+    )
 
     # Compare against active production model on the exact same held-out test set.
     active_model_path = models_dir / "phishing_rf_v1.joblib"
@@ -267,11 +283,15 @@ def retrain_candidate(
         active_version = str(active_cfg.get("model_version"))
         active_model = joblib.load(active_model_path)
         active_cols = list(active_cfg.get("feature_names", feature_cols))
+        active_thr = float(
+            active_cfg.get("thresholds", {}).get("phishing", DEFAULT_PHISHING_THRESHOLD)
+        )
         active_metrics = _evaluate_model_on_split(
             active_model,
             test_df[active_cols].astype(float),
             y_test,
             int(active_cfg.get("evaluation_metrics", {}).get("train_samples", len(train_df))),
+            threshold=active_thr,
         )
         cand_f1 = float(candidate_metrics["f1_score"])
         act_f1 = float(active_metrics["f1_score"])
@@ -292,30 +312,23 @@ def retrain_candidate(
 
     candidate_dir.mkdir(parents=True, exist_ok=True)
 
-    importances = {
-        name: round(float(imp), 6)
-        for name, imp in zip(feature_cols, candidate_model.feature_importances_, strict=True)
-    }
+    importances = _extract_feature_importances(candidate_model, feature_cols)
+    algorithm_name, hyperparameters = _describe_classifier()
     benign_stats = _compute_benign_stats(augmented_train_df)
 
-    joblib.dump(candidate_model, candidate_dir / "model.joblib")
+    joblib.dump(candidate_model, candidate_dir / "model.joblib", compress=3)
     candidate_config = {
         "model_version": version_name,
-        "algorithm": "GradientBoostingClassifier",
+        "algorithm": algorithm_name,
         "trained_at_utc": datetime.now(timezone.utc).isoformat(),
         "random_seed": seed,
         "feature_names": feature_cols,
-        "hyperparameters": {
-            "n_estimators": 300,
-            "learning_rate": 0.08,
-            "max_depth": 4,
-            "min_samples_leaf": 5,
-            "subsample": 0.85,
-        },
+        "hyperparameters": hyperparameters,
         "thresholds": {
-            "phishing": DEFAULT_PHISHING_THRESHOLD,
-            "suspicious": DEFAULT_SUSPICIOUS_THRESHOLD,
+            "phishing": cand_phish_thr,
+            "suspicious": cand_susp_thr,
         },
+        "cv_tuning": cv_tuning,
         "feature_importances": importances,
         "benign_training_stats": benign_stats,
         "cv_metrics": cv_metrics,

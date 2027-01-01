@@ -323,7 +323,7 @@ export function App() {
                   type="text"
                   autoComplete="off"
                   spellCheck={false}
-                  placeholder="Blank = same-origin proxy (or http://127.0.0.1:8001)"
+                  placeholder="https://your-api.onrender.com (blank = proxy)"
                   value={apiDraft}
                   onChange={(e) => setApiDraft(e.target.value)}
                 />

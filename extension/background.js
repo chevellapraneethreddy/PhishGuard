@@ -35,7 +35,7 @@ async function getSettings() {
   return { apiBaseUrl, apiKey, linkProtectionEnabled };
 }
 
-async function checkUrlWithBackend(url) {
+async function checkUrlWithBackend(url, timeoutMs = REQUEST_TIMEOUT_MS) {
   if (!isInspectableHttpUrl(url)) {
     throw new Error("Only http:// and https:// URLs can be checked.");
   }
@@ -48,14 +48,14 @@ async function checkUrlWithBackend(url) {
       headers,
       body: JSON.stringify({ url }),
     },
-    REQUEST_TIMEOUT_MS
+    timeoutMs
   );
   return validateCheckResponse(payload);
 }
 
 async function checkBackendHealth() {
   const { apiBaseUrl } = await getSettings();
-  return fetchJsonWithTimeout(`${apiBaseUrl}/health`, { method: "GET" }, 3000);
+  return fetchJsonWithTimeout(`${apiBaseUrl}/health`, { method: "GET" }, 6000);
 }
 
 async function submitFalsePositiveReport(payload) {
@@ -130,7 +130,7 @@ chrome.runtime.onMessage.addListener((message, sender, sendResponse) => {
   }
 
   if (message.type === "PHISHGUARD_MANUAL_CHECK") {
-    checkUrlWithBackend(message.url)
+    checkUrlWithBackend(message.url, 8000)
       .then((result) => sendResponse({ ok: true, result }))
       .catch((err) =>
         sendResponse({

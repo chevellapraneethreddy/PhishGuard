@@ -83,24 +83,42 @@ def _invalidate_cache_for_entry(cache: URLScanCache, entry_type: str, pattern: s
 
 
 def _serialize_scan_record(record: ScanRecord) -> ScanHistoryItem:
-    """Convert a ScanRecord ORM row into a ScanHistoryItem schema."""
+    """Convert a ScanRecord ORM row into a sanitized ScanHistoryItem schema."""
     try:
         reasons = json.loads(record.reasons_json)
         if not isinstance(reasons, list):
             reasons = [str(reasons)]
     except Exception:
         reasons = []
+
+    raw_verdict = (record.verdict or "").strip().lower()
+    verdict = raw_verdict if raw_verdict in {"legitimate", "suspicious", "phishing"} else "unknown"
+
+    try:
+        score = float(record.risk_score)
+        if not math.isfinite(score):
+            score = 0.0
+        score = min(1.0, max(0.0, score))
+    except (TypeError, ValueError):
+        score = 0.0
+
+    normalized_url = (record.normalized_url or record.input_url or "").strip() or "unknown"
+    input_url = (record.input_url or normalized_url).strip()
+    hostname = (record.hostname or "").strip() or "unknown"
+    model_version = (record.model_version or "").strip() or "unknown"
+    decision_source = (record.decision_source or "").strip() or "ml_model"
+
     return ScanHistoryItem(
         id=record.id,
-        url=record.input_url,
-        normalized_url=record.normalized_url,
-        hostname=record.hostname,
-        verdict=record.verdict,
-        risk_score=record.risk_score,
-        model_version=record.model_version,
+        url=input_url,
+        normalized_url=normalized_url,
+        hostname=hostname,
+        verdict=verdict,
+        risk_score=score,
+        model_version=model_version,
         reasons=[str(r) for r in reasons],
-        decision_source=record.decision_source,
-        cached=record.cached,
+        decision_source=decision_source,
+        cached=bool(record.cached),
         created_at=record.created_at,
     )
 

@@ -42,6 +42,35 @@ class PredictionResult:
     decision_source: str = "ml_model"
 
 
+def _has_isolated_weak_signals_only(extraction: FeatureExtractionResult) -> bool:
+    """Return True when only weak statistical signals (short path/entropy/vowel ratio) exist."""
+    f = extraction.features
+    if (
+        f["is_https"] < 1.0
+        or f["has_ip_hostname"] >= 1.0
+        or f["has_punycode"] >= 1.0
+        or f["has_at_symbol"] >= 1.0
+        or f["is_abused_hosting"] >= 1.0
+        or f["brand_impersonation_host"] >= 1.0
+        or f["brand_impersonation_path"] >= 1.0
+        or f["typosquatting_score"] > 0.0
+        or f["suspicious_keyword_count"] > 0.0
+        or f["has_suspicious_tld"] >= 1.0
+        or f["hostname_digit_count"] > 0.0
+        or f["hostname_hyphen_count"] > 0.0
+    ):
+        return False
+
+    return (
+        f["subdomain_count"] <= 1.0
+        and f["hostname_length"] <= 24.0
+        and f["hostname_vowel_ratio"] >= 0.22
+        and f["path_length"] <= 1.0
+        and f["query_length"] == 0.0
+        and f["url_length"] <= 40.0
+    )
+
+
 class PhishingPredictor:
     """Loads the trained scikit-learn artifact and scores URLs without network calls."""
 
@@ -138,6 +167,7 @@ class PhishingPredictor:
 
         final_risk_score = ml_risk_score
         ip_policy_applied = False
+        weak_signal_capped = False
         decision_source = "ml_model"
         if extraction.features["has_ip_hostname"] >= 1.0:
             has_extra_risk = (
@@ -155,6 +185,15 @@ class PhishingPredictor:
                 final_risk_score = round(float(ip_floor), 4)
                 ip_policy_applied = True
                 decision_source = "ml_model+ip_policy"
+        elif (
+            ml_risk_score >= self.phishing_threshold
+            and _has_isolated_weak_signals_only(extraction)
+        ):
+            final_risk_score = min(
+                ml_risk_score, round(max(0.0, self.phishing_threshold - 0.01), 4)
+            )
+            weak_signal_capped = True
+            decision_source = "ml_model+weak_signal_guard"
 
         verdict = self._classify_score(final_risk_score)
         reasons = generate_reasons(
@@ -162,6 +201,7 @@ class PhishingPredictor:
             risk_score=final_risk_score,
             ml_risk_score=ml_risk_score,
             ip_policy_applied=ip_policy_applied,
+            weak_signal_capped=weak_signal_capped,
             local_contributions=local_contributions,
             feature_importances=self.feature_importances,
             benign_stats=self.benign_stats,

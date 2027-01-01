@@ -16,20 +16,23 @@ def test_overview_stats_and_scan_history_match_database(api_client: TestClient) 
     # Perform real scans: 1 legitimate, 1 suspicious, 2 phishing (same hostname twice)
     r_legit = api_client.post(
         "/api/v1/check",
-        json={"url": "https://docs.python.org/3/library/urllib.parse.html"},
+        json={"url": "https://www.wikipedia.org/"},
     )
     assert r_legit.status_code == 200
     assert r_legit.json()["verdict"] == "legitimate"
+    assert r_legit.json()["decision_source"] == "ml_model"
 
-    r_susp = api_client.post("/api/v1/check", json={"url": "https://www.python.org/"})
+    r_susp = api_client.post("/api/v1/check", json={"url": "https://198.51.100.10/"})
     assert r_susp.status_code == 200
     assert r_susp.json()["verdict"] == "suspicious"
+    assert "ip_policy" in r_susp.json()["decision_source"]
 
     phish_url = "http://paypa1-secure.example.com/login"
     r_phish1 = api_client.post("/api/v1/check", json={"url": phish_url})
     r_phish2 = api_client.post("/api/v1/check", json={"url": phish_url})
     assert r_phish1.json()["verdict"] == "phishing"
     assert r_phish2.json()["verdict"] == "phishing"
+    assert r_phish2.json()["cached"] is True
 
     # Add 1 allow and 1 block list rule
     api_client.post(

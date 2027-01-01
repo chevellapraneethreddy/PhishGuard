@@ -1,5 +1,13 @@
 import { useEffect, useState } from "react";
 import { fetchScanHistory } from "../api";
+import {
+  formatDecisionSource,
+  formatDisplayUrl,
+  formatRiskScore,
+  formatTimestamp,
+  getVerdictPillClass,
+  normalizeVerdict,
+} from "../scanFormat";
 import type { ScanHistoryItem, ScanHistoryResponse, Verdict } from "../types";
 
 interface Props {
@@ -95,24 +103,25 @@ export function ScanHistorySection({
                 {data.items.map((scan) => (
                   <tr key={scan.id}>
                     <td>#{scan.id}</td>
-                    <td className="mono">{scan.normalized_url}</td>
+                    <td className="mono">{formatDisplayUrl(scan.normalized_url, scan.url)}</td>
                     <td>
-                      <span className={`pill pill-${scan.verdict}`}>{scan.verdict}</span>
+                      <span className={getVerdictPillClass(scan.verdict)}>
+                        {normalizeVerdict(scan.verdict)}
+                      </span>
                       <div style={{ fontSize: 11, color: "#94a3b8", marginTop: 4 }}>
-                        {scan.decision_source}
-                        {scan.cached ? " · cached" : ""}
+                        {formatDecisionSource(scan.decision_source, scan.cached)}
                       </div>
                     </td>
-                    <td>{(scan.risk_score * 100).toFixed(1)}%</td>
+                    <td>{formatRiskScore(scan.risk_score)}</td>
                     <td style={{ maxWidth: 320 }}>
                       <ul style={{ margin: 0, paddingLeft: 16, fontSize: 12 }}>
-                        {scan.reasons.slice(0, 3).map((r, i) => (
+                        {(Array.isArray(scan.reasons) ? scan.reasons : []).slice(0, 3).map((r, i) => (
                           <li key={i}>{r}</li>
                         ))}
                       </ul>
                     </td>
-                    <td className="mono">{scan.model_version}</td>
-                    <td>{new Date(scan.created_at).toLocaleString()}</td>
+                    <td className="mono">{scan.model_version || "unknown"}</td>
+                    <td>{formatTimestamp(scan.created_at)}</td>
                     <td>
                       <div style={{ display: "flex", flexDirection: "column", gap: 6 }}>
                         {(scan.verdict === "phishing" || scan.verdict === "suspicious") && (
